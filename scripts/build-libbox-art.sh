@@ -34,6 +34,8 @@ git_with_retry() {
   return "$rc"
 }
 
+echo "[ART-BUILD] Git clone/fetch operations are bounded to 5 minutes per attempt, with three attempts"
+
 # Prepare the Android source checkout before creating app/libs. The later app
 # overlay script expects this directory to be a Git repository, and fetches
 # the same pinned upstream commit again before applying ART changes.
