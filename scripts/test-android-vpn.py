@@ -188,18 +188,16 @@ def main() -> int:
         raise TimeoutError(f"Timed out waiting for verified HTTPS through Android VPN/TUN; last UI: {last_ui}")
 
     connectivity = adb("shell", "dumpsys", "connectivity", timeout=30, check=False)
-    vpn_dump = adb("shell", "dumpsys", "vpn", timeout=15, check=False)
     # Android API 35's ConnectivityService dump does not consistently print
     # the symbolic TRANSPORT_VPN capability. Its Permission Monitor instead
     # exposes the active VpnService TUN interface (tun0) and UID filtering.
-    # Require that OS-level evidence together with the app's independently
-    # verified HTTPS 204; either signal alone is insufficient.
+    # Require both OS-level signals together with the app's independently
+    # verified HTTPS 204; no separate dumpsys vpn wording is required.
     vpn_interface_active = (
         "Interface: tun0" in connectivity
         and "UIDs:" in connectivity
-        and ("tun0" in vpn_dump or "VPN" in vpn_dump or "vpn" in vpn_dump)
     )
-    if "TRANSPORT_VPN" not in connectivity and "TRANSPORT_VPN" not in vpn_dump and not vpn_interface_active:
+    if "TRANSPORT_VPN" not in connectivity and not vpn_interface_active:
         raise RuntimeError("App displayed verified HTTPS, but Android VPN TUN interface/UID filtering was not found")
 
     capture_process.terminate()

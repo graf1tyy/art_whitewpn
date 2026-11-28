@@ -9,6 +9,31 @@ CORE_DIR="$ROOT/.sing-box-v1.14.4"
 CORE_REPO="https://github.com/SagerNet/sing-box.git"
 CORE_TAG="v1.14.4"
 
+# GitHub network hiccups must not leave the native-engine build stalled for
+# the whole Actions timeout. Bound each operation and retry from a clean clone.
+export GIT_TERMINAL_PROMPT=0
+git config --global http.lowSpeedLimit 1024
+git config --global http.lowSpeedTime 60
+
+git_with_retry() {
+  local attempt rc
+  for attempt in 1 2 3; do
+    if timeout --signal=TERM --kill-after=15s 5m git \
+      -c http.lowSpeedLimit=1024 -c http.lowSpeedTime=60 "$@"; then
+      return 0
+    else
+      rc=$?
+      echo "[ART-BUILD] Git operation failed (attempt $attempt/3, exit $rc): $*" >&2
+      if [[ "${1:-}" == "clone" ]]; then
+        local destination="${@: -1}"
+        rm -rf "$destination"
+      fi
+      if [[ "$attempt" -lt 3 ]]; then sleep 5; fi
+    fi
+  done
+  return "$rc"
+}
+
 # Prepare the Android source checkout before creating app/libs. The later app
 # overlay script expects this directory to be a Git repository, and fetches
 # the same pinned upstream commit again before applying ART changes.
@@ -17,16 +42,19 @@ if [[ ! -d "$UPSTREAM_DIR/.git" ]]; then
     echo "Upstream path exists but is not a Git checkout: $UPSTREAM_DIR" >&2
     exit 1
   fi
-  git clone --depth 1 "$UPSTREAM_REPO" "$UPSTREAM_DIR"
+  echo "[ART-BUILD] Cloning pinned Android app source"
+  git_with_retry clone --depth 1 "$UPSTREAM_REPO" "$UPSTREAM_DIR"
 fi
-git -C "$UPSTREAM_DIR" fetch --depth 1 origin "$UPSTREAM_COMMIT"
-git -C "$UPSTREAM_DIR" checkout --detach "$UPSTREAM_COMMIT"
+echo "[ART-BUILD] Fetching pinned Android app commit"
+git_with_retry -C "$UPSTREAM_DIR" fetch --depth 1 origin "$UPSTREAM_COMMIT"
+git_with_retry -C "$UPSTREAM_DIR" checkout --detach "$UPSTREAM_COMMIT"
 
 if [[ ! -d "$CORE_DIR/.git" ]]; then
-  git clone --depth 1 --branch "$CORE_TAG" "$CORE_REPO" "$CORE_DIR"
+  echo "[ART-BUILD] Cloning pinned sing-box core"
+  git_with_retry clone --depth 1 --branch "$CORE_TAG" "$CORE_REPO" "$CORE_DIR"
 else
-  git -C "$CORE_DIR" fetch --depth 1 origin "refs/tags/$CORE_TAG:refs/tags/$CORE_TAG"
-  git -C "$CORE_DIR" checkout --detach "$CORE_TAG"
+  git_with_retry -C "$CORE_DIR" fetch --depth 1 origin "refs/tags/$CORE_TAG:refs/tags/$CORE_TAG"
+  git_with_retry -C "$CORE_DIR" checkout --detach "$CORE_TAG"
 fi
 
 # URLTest uses only nodes that have passed VLESS + TLS + HTTP 204.
