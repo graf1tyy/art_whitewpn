@@ -23,6 +23,9 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -51,6 +54,14 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeoutOrNull
 import java.net.HttpURLConnection
 import java.net.URL
+import androidx.compose.ui.platform.LocalContext
+import io.nekohasekai.libbox.OutboundGroup
+import io.nekohasekai.sfa.artvpn.ArtAutoProfileManager
+import io.nekohasekai.sfa.utils.CommandClient
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 @Composable
 internal fun ArtHomeScreen(
@@ -61,6 +72,21 @@ internal fun ArtHomeScreen(
     onDisconnect: () -> Unit,
     onRetry: () -> Unit,
 ) {
+    val commandScope = rememberCoroutineScope()
+    val serverMonitor = remember(commandScope) { ArtServerMonitor(commandScope) }
+    val selectedServerTag by serverMonitor.selectedTag.collectAsState()
+    val context = LocalContext.current
+    val selectedServer = remember(context, selectedServerTag) {
+        selectedServerTag?.let { ArtAutoProfileManager.serverDisplayName(context, it) }
+    }
+
+    LaunchedEffect(serviceStatus) {
+        if (serviceStatus == Status.Started) serverMonitor.connect() else serverMonitor.disconnect()
+    }
+    DisposableEffect(serverMonitor) {
+        onDispose { serverMonitor.disconnect() }
+    }
+
     var tunnelVerified by remember { mutableStateOf(false) }
     var preparationTimedOut by remember { mutableStateOf(false) }
     var retryCount by remember { mutableIntStateOf(0) }
@@ -184,6 +210,16 @@ internal fun ArtHomeScreen(
                 fontWeight = if (connected) FontWeight.SemiBold else FontWeight.Normal,
                 textAlign = TextAlign.Center,
             )
+
+            if (connected) {
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = selectedServer?.let { "Сервер: $it" } ?: "Определяем сервер…",
+                    color = Color(0xFF858585),
+                    fontSize = 13.sp,
+                    textAlign = TextAlign.Center,
+                )
+            }
 
             Spacer(Modifier.height(25.dp))
 
@@ -319,4 +355,35 @@ private suspend fun verifyArtTunnel(): Boolean {
             }.awaitAll().any { it }
         }
     } ?: false
+}
+
+
+/** Reads the live selection from sing-box instead of guessing from the profile list. */
+private class ArtServerMonitor(scope: CoroutineScope) : CommandClient.Handler {
+    private val _selectedTag = MutableStateFlow<String?>(null)
+    val selectedTag: StateFlow<String?> = _selectedTag.asStateFlow()
+
+    private val client = CommandClient(
+        scope,
+        CommandClient.ConnectionType.Groups,
+        this,
+    )
+
+    fun connect() = client.connect()
+
+    fun disconnect() {
+        client.disconnect()
+        _selectedTag.value = null
+    }
+
+    override fun onDisconnected() {
+        _selectedTag.value = null
+    }
+
+    override fun updateGroups(newGroups: MutableList<OutboundGroup>) {
+        _selectedTag.value = newGroups
+            .firstOrNull { it.tag == "art-auto" }
+            ?.selected
+            ?.takeIf { it.startsWith("art-") }
+    }
 }
