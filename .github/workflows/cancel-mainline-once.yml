@@ -1,0 +1,36 @@
+name: One-time cancel of accidental mainline build
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - ".github/cancel-mainline-builds-trigger.txt"
+
+permissions:
+  actions: write
+
+jobs:
+  cancel:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Stop queued or running mainline Android release runs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          sleep 5
+          for state in queued in_progress; do
+            while IFS= read -r run_id; do
+              [[ -z "$run_id" || "$run_id" == "$GITHUB_RUN_ID" ]] && continue
+              echo "Canceling Android mainline run $run_id ($state)"
+              gh run cancel "$run_id" --repo "$GITHUB_REPOSITORY" || true
+            done < <(
+              gh run list --repo "$GITHUB_REPOSITORY" --workflow android.yml \
+                --branch main --status "$state" --limit 50 \
+                --json databaseId --jq '.[].databaseId'
+            )
+          done
+          echo "Cancellation request submitted."
