@@ -362,7 +362,7 @@ selected_new = """func (s *URLTest) Selected(network string) adapter.Outbound {
 	var outbound adapter.Outbound"""
 assert text.count(selected_old) == 1, "URLTest Selected method anchor changed"
 text = text.replace(selected_old, selected_new, 1)
-assert "s.group.PostStart()\n\tvar outbound adapter.Outbound" in text
+assert "s.group.PostStart()\n\ts.group.updateAccess.Lock()\n\tdefer s.group.updateAccess.Unlock()\n\tvar outbound adapter.Outbound" in text
 
 # Reads of the selected outbound happen concurrently with background URLTest
 # updates. Use the same mutex for router selection and reference reporting.
