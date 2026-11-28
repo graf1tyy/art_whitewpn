@@ -466,6 +466,29 @@ health_text = health_text.replace(status_before, status_after, 1)
 assert "resp.StatusCode != http.StatusNoContent" in health_text, "Strict HTTP 204 health check missing"
 health_source.write_text(health_text)
 
+# Android's VPNService captures sockets created by the VPN app itself unless
+# each native outbound socket is protected. ART does not enable route.auto_detect_interface
+# (sing-box explicitly rejects that option on Android), so install the platform
+# VpnService.protect callback directly on the native dialer and packet listener.
+dialer_source = core / "common/dialer/default.go"
+dialer_text = dialer_source.read_text()
+protect_anchor = """\tif networkManager != nil {
+\t\tmarkFunc := networkManager.AutoRedirectOutputMarkFunc()"""
+protect_replacement = """\tif C.IsAndroid && networkManager != nil && platformInterface != nil &&
+\t\tplatformInterface.UsePlatformAutoDetectInterfaceControl() && !networkManager.AutoDetectInterface() {
+\t\tprotectFunc := networkManager.ProtectFunc()
+\t\tdialer.Control = control.Append(dialer.Control, protectFunc)
+\t\tlistener.Control = control.Append(listener.Control, protectFunc)
+\t}
+\tif networkManager != nil {
+\t\tmarkFunc := networkManager.AutoRedirectOutputMarkFunc()"""
+assert dialer_text.count(protect_anchor) == 1, "Android dialer protection anchor changed"
+dialer_text = dialer_text.replace(protect_anchor, protect_replacement, 1)
+assert dialer_text.count("platformInterface.UsePlatformAutoDetectInterfaceControl() && !networkManager.AutoDetectInterface()") == 1
+assert dialer_text.count("dialer.Control = control.Append(dialer.Control, protectFunc)") == 1
+assert dialer_text.count("listener.Control = control.Append(listener.Control, protectFunc)") == 1
+dialer_source.write_text(dialer_text)
+
 # Add executable regression tests for success, captive portal and HTTP error responses.
 test_source = Path(sys.argv[2])
 test_destination = core / "common/urltest/urltest_art_test.go"
