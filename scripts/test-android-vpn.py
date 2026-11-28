@@ -194,13 +194,13 @@ def main() -> int:
     # filtering and a policy-routing default route through that same interface.
     # This proves the OS route is attached to the VPN, not merely that a VPN
     # service or an unrelated TUN interface exists.
-    interface_match = re.search(r"(?m)^\\s*Interface:\\s*(tun\\d+)\\s*$", connectivity)
+    interface_match = re.search(r"(?m)^\s*Interface:\s*(tun\d+)\s*$", connectivity)
     tun_interface = interface_match.group(1) if interface_match else None
     route_dump = adb("shell", "ip", "route", "show", "table", "all", timeout=15, check=False)
     tun_default_route_active = bool(
         tun_interface
         and re.search(
-            rf"(?m)^\\s*default dev {re.escape(tun_interface)}\\s+table\\s+\\d+\\b",
+            rf"(?m)^\s*default dev {re.escape(tun_interface)}\s+table\s+\d+\b",
             route_dump,
         )
     )
