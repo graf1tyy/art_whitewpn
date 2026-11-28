@@ -23,6 +23,7 @@ import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
+import java.net.InetSocketAddress
 import java.net.URI
 import java.net.URL
 import java.net.URLDecoder
@@ -40,7 +41,7 @@ object ArtAutoProfileManager {
     private const val PREFS = "art_auto_profile"
     private const val KEY_UPDATED = "updated_at"
     private const val KEY_PROFILE_REVISION = "profile_revision"
-    private const val PROFILE_REVISION = 13
+    private const val PROFILE_REVISION = 14
     private const val REFRESH_INTERVAL = 60L * 60 * 1000
     private const val MAX_BODY = 4 * 1024 * 1024
     private const val MAX_NODES = 192
@@ -175,11 +176,14 @@ object ArtAutoProfileManager {
             Log.e(TAG, "No supported VLESS configs parsed: links=${links.size}, feedGroups=${feedResults.count { it.isNotEmpty() }}")
             error("Не удалось загрузить поддерживаемые VLESS-конфигурации; текущий профиль ART Auto сохранён.")
         }
-        // Give the native URLTest group a wider pool than one CI probe pass.
-        // It selects only nodes that complete VLESS + TLS + HTTPS 204; a TCP-open
-        // endpoint alone is never treated as a working VPN server.
-        val outbounds = uniqueLinks.take(MAX_NODES).mapNotNull(::compileVless)
-        Log.i(TAG, "Server pool prepared: links=${links.size}, uniqueSupported=${uniqueLinks.size}, candidates=${outbounds.size}")
+        // Mirror the CI prefilter: first keep nodes whose TCP endpoint is
+        // reachable on the physical network, then let native URLTest perform the
+        // real VLESS + TLS + HTTPS 204 check. This avoids filling the mobile pool
+        // with the first 192 dead entries from public feeds.
+        val tcpReachableLinks = prefilterTcpReachable(uniqueLinks, physicalNetwork)
+        Log.i(TAG, "TCP reachability prefilter: ${tcpReachableLinks.size}/${uniqueLinks.size} candidates reachable")
+        val outbounds = tcpReachableLinks.take(MAX_NODES).mapNotNull(::compileVless)
+        Log.i(TAG, "Server pool prepared: links=${links.size}, uniqueSupported=${uniqueLinks.size}, tcpReachable=${tcpReachableLinks.size}, candidates=${outbounds.size}")
         if (outbounds.isEmpty()) {
             if (existing != null) {
                 // A temporary carrier outage or feed change must not destroy the
@@ -367,6 +371,44 @@ object ArtAutoProfileManager {
             params["insecure"].orEmpty(), params["allowInsecure"].orEmpty()
         ).joinToString("\u001f")
     }.getOrNull()
+
+    private suspend fun prefilterTcpReachable(
+        links: List<String>,
+        network: Network
+    ): List<String> {
+        val reachable = mutableListOf<String>()
+        links.chunked(32).forEachIndexed { batchIndex, batch ->
+            val results = coroutineScope {
+                batch.map { link ->
+                    async(Dispatchers.IO) { isTcpReachable(link, network) }
+                }.awaitAll()
+            }
+            batch.forEachIndexed { index, link ->
+                if (results[index]) reachable += link
+            }
+            Log.i(TAG, "TCP prefilter batch ${batchIndex + 1}: ${results.count { it }}/${batch.size} reachable")
+        }
+        return reachable
+    }
+
+    private fun isTcpReachable(link: String, network: Network): Boolean = runCatching {
+        val uri = URI(link.trim())
+        val host = uri.host ?: return@runCatching false
+        val port = uri.port
+        if (port !in 1..65535) return@runCatching false
+
+        // Resolve and connect through the same physical network used for feed
+        // discovery; never let the existing VPN capture its own health probes.
+        val addresses = network.getAllByName(host)
+        addresses.any { address ->
+            runCatching {
+                network.socketFactory.createSocket().use { socket ->
+                    socket.connect(InetSocketAddress(address, port), 1800)
+                }
+                true
+            }.getOrDefault(false)
+        }
+    }.getOrDefault(false)
 
     private fun compileVless(link: String): JSONObject? = runCatching {
         val uri = URI(link.trim())
