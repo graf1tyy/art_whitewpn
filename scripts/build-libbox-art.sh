@@ -357,10 +357,32 @@ selected_new = """func (s *URLTest) Selected(network string) adapter.Outbound {
 		return nil
 	}
 	s.group.PostStart()
+	s.group.updateAccess.Lock()
+	defer s.group.updateAccess.Unlock()
 	var outbound adapter.Outbound"""
 assert text.count(selected_old) == 1, "URLTest Selected method anchor changed"
 text = text.replace(selected_old, selected_new, 1)
 assert "s.group.PostStart()\n\tvar outbound adapter.Outbound" in text
+
+# Reads of the selected outbound happen concurrently with background URLTest
+# updates. Use the same mutex for router selection and reference reporting.
+references_old = """func (s *URLTest) References() []string {
+	group := s.group
+	if group == nil {
+		return nil
+	}
+	var references []string"""
+references_new = """func (s *URLTest) References() []string {
+	group := s.group
+	if group == nil {
+		return nil
+	}
+	group.updateAccess.Lock()
+	defer group.updateAccess.Unlock()
+	var references []string"""
+assert text.count(references_old) == 1, "URLTest References method anchor changed"
+text = text.replace(references_old, references_new, 1)
+assert "defer group.updateAccess.Unlock()" in text, "References() read is not protected"
 
 url_test_old = """func (g *URLTestGroup) urlTest(ctx context.Context, force bool) (map[string]uint16, error) {
 	if g.checking.Swap(true) {
