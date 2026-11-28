@@ -2,6 +2,7 @@
 """Install ART in an Android emulator and prove that real HTTPS returns 204 through Android VPN/TUN."""
 from __future__ import annotations
 
+import re
 import subprocess
 import sys
 import time
@@ -188,23 +189,37 @@ def main() -> int:
         raise TimeoutError(f"Timed out waiting for verified HTTPS through Android VPN/TUN; last UI: {last_ui}")
 
     connectivity = adb("shell", "dumpsys", "connectivity", timeout=30, check=False)
-    # Android API 35's ConnectivityService dump does not consistently print
-    # the symbolic TRANSPORT_VPN capability. Its Permission Monitor instead
-    # exposes the active VpnService TUN interface (tun0) and UID filtering.
-    # Require both OS-level signals together with the app's independently
-    # verified HTTPS 204; no separate dumpsys vpn wording is required.
-    vpn_interface_active = (
-        "Interface: tun0" in connectivity
-        and "UIDs:" in connectivity
+    # Android assigns the VpnService interface dynamically (tun0, tun1, ...).
+    # Read its actual name from Permission Monitor, then require both UID
+    # filtering and a policy-routing default route through that same interface.
+    # This proves the OS route is attached to the VPN, not merely that a VPN
+    # service or an unrelated TUN interface exists.
+    interface_match = re.search(r"(?m)^\\s*Interface:\\s*(tun\\d+)\\s*$", connectivity)
+    tun_interface = interface_match.group(1) if interface_match else None
+    route_dump = adb("shell", "ip", "route", "show", "table", "all", timeout=15, check=False)
+    tun_default_route_active = bool(
+        tun_interface
+        and re.search(
+            rf"(?m)^\\s*default dev {re.escape(tun_interface)}\\s+table\\s+\\d+\\b",
+            route_dump,
+        )
     )
-    if "TRANSPORT_VPN" not in connectivity and not vpn_interface_active:
-        raise RuntimeError("App displayed verified HTTPS, but Android VPN TUN interface/UID filtering was not found")
+    vpn_interface_active = (
+        tun_interface is not None
+        and "UIDs:" in connectivity
+        and tun_default_route_active
+    )
+    if not vpn_interface_active:
+        raise RuntimeError(
+            "App displayed verified HTTPS, but Android's active TUN interface, UID filtering, "
+            f"and matching policy route were not all found (interface={tun_interface!r})"
+        )
 
     capture_process.terminate()
     capture_process.wait(timeout=10)
     capture_file.close()
     print("PASS: ART VPN installed and launched on Android API 35")
-    print("PASS: Android VPNService TUN interface and UID filtering are active")
+    print(f"PASS: Android VPNService active interface {tun_interface}, UID filtering and policy route are active")
     print("PASS: ART's in-process HTTPS verifier received HTTP 204 through the tunnel")
     print("PASS: connection requires both app-level HTTPS and Android VPN evidence")
     return 0
