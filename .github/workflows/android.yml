@@ -3,6 +3,10 @@ name: ART VPN — End-to-end verified build
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - "README.md"
+      - "assets/**"
+      - ".github/**"
   pull_request:
     branches: [main]
   workflow_dispatch:
