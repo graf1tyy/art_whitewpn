@@ -214,8 +214,22 @@ if __name__ == "__main__":
         except (NameError, Exception):
             pass
         try:
-            print("--- captured ART logcat (live, not ring-buffer tail) ---", file=sys.stderr)
-            print(Path("/tmp/art-vpn-android-logcat.txt").read_text(encoding="utf-8")[-30000:], file=sys.stderr)
+            # Preserve the complete filtered live logcat in the workflow workspace.
+            # The Actions job uploads this even when the VPN/TUN assertion fails.
+            captured = Path("/tmp/art-vpn-android-logcat.txt").read_text(encoding="utf-8")
+            diagnostic_path = Path(__file__).resolve().parents[1] / "art-android-logcat.txt"
+            diagnostic_path.write_text(captured, encoding="utf-8")
+            print(f"Saved complete ART Android diagnostics: {diagnostic_path}", file=sys.stderr)
+            relevant = [
+                line for line in captured.splitlines()
+                if any(token in line.lower() for token in (
+                    "art urltest", "urltest", "outbound ", "available:", "unavailable:",
+                    "poststart", "tcp is not supported", "sing-box started",
+                    "art-vpn", "art-auto"
+                ))
+            ]
+            print("--- ART URLTest and routing diagnostics (last 500 matching lines) ---", file=sys.stderr)
+            print("\\n".join(relevant[-500:]), file=sys.stderr)
         except Exception as capture_error:
             print(f"ART log capture unavailable: {capture_error}", file=sys.stderr)
         for label, args in (
