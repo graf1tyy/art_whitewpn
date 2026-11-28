@@ -14,6 +14,7 @@
 ![Engine](https://img.shields.io/badge/Engine-sing--box-4776E6)
 ![License](https://img.shields.io/badge/License-GPL--3.0--or--later-blue)
 ![Build](https://img.shields.io/github/actions/workflow/status/graf1tyy/art_whitewpn/android.yml?branch=main&label=verified%20build&logo=githubactions)
+![Latest release](https://img.shields.io/github/v/release/graf1tyy/art_whitewpn?label=latest%20stable&color=success)
 
 </div>
 
@@ -54,10 +55,12 @@ flowchart TD
 
 ## Скачать
 
-Откройте [страницу релизов](https://github.com/graf1tyy/art_whitewpn/releases) и выберите APK для Android ARM64.
+Последний стабильный релиз — **Build 222**. Предыдущий стабильный релиз — **Build 218**. Оба APK собраны для Android ARM64.
 
-- **Build 218** — проверенная сборка, ранее прошедшая Android API 35 end-to-end проверку.
-- **Build 222** — более поздняя сборка из основной ветки; помечена как предварительный релиз.
+- **[Build 222 — последний стабильный релиз](https://github.com/graf1tyy/art_whitewpn/releases/tag/v1.0.4-build.222)** · [Скачать APK](https://github.com/graf1tyy/art_whitewpn/releases/download/v1.0.4-build.222/ART-VPN-arm64.apk)
+- **[Build 218 — предыдущий стабильный релиз](https://github.com/graf1tyy/art_whitewpn/releases/tag/v1.0.4-build.218)** · [Скачать APK](https://github.com/graf1tyy/art_whitewpn/releases/download/v1.0.4-build.218/ART-VPN-arm64.apk) · [SHA-256](https://github.com/graf1tyy/art_whitewpn/releases/download/v1.0.4-build.218/ART-VPN-arm64.apk.sha256)
+
+Build 218 ранее прошла Android API 35 end-to-end проверку.
 
 > Устанавливайте APK только из релизов этого репозитория. Перед обновлением убедитесь, что архитектура устройства — ARM64.
 
