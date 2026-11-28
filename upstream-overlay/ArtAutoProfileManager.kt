@@ -41,10 +41,11 @@ object ArtAutoProfileManager {
     private const val PREFS = "art_auto_profile"
     private const val KEY_UPDATED = "updated_at"
     private const val KEY_PROFILE_REVISION = "profile_revision"
-    private const val PROFILE_REVISION = 15
+    private const val KEY_SERVER_LABELS = "server_labels"
+    private const val PROFILE_REVISION = 16
     private const val REFRESH_INTERVAL = 60L * 60 * 1000
     private const val MAX_BODY = 4 * 1024 * 1024
-    private const val MAX_NODES = 192
+    private const val MAX_NODES = 128
     private val uuidPattern = Regex("(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
     private val refreshLock = Mutex()
     private val supportedFingerprints = setOf(
@@ -182,7 +183,12 @@ object ArtAutoProfileManager {
         // with the first 192 dead entries from public feeds.
         val tcpReachableLinks = prefilterTcpReachable(uniqueLinks, physicalNetwork)
         Log.i(TAG, "TCP reachability prefilter: ${tcpReachableLinks.size}/${uniqueLinks.size} candidates reachable")
-        val outbounds = tcpReachableLinks.take(MAX_NODES).mapNotNull(::compileVless)
+        val serverLabels = JSONObject()
+        val outbounds = tcpReachableLinks.take(MAX_NODES).mapNotNull { link ->
+            compileVless(link)?.also { outbound ->
+                serverLabels.put(outbound.getString("tag"), displayNameForLink(link))
+            }
+        }
         Log.i(TAG, "Server pool prepared: links=${links.size}, uniqueSupported=${uniqueLinks.size}, tcpReachable=${tcpReachableLinks.size}, candidates=${outbounds.size}")
         if (outbounds.isEmpty()) {
             if (existing != null) {
@@ -270,6 +276,7 @@ object ArtAutoProfileManager {
         reloadRunningService()
 
         preferences.edit()
+            .putString(KEY_SERVER_LABELS, serverLabels.toString())
             .putLong(KEY_UPDATED, System.currentTimeMillis())
             .putInt(KEY_PROFILE_REVISION, PROFILE_REVISION)
             .apply()
@@ -409,6 +416,24 @@ object ArtAutoProfileManager {
             }.getOrDefault(false)
         }
     }.getOrDefault(false)
+
+    fun serverDisplayName(context: Context, tag: String): String? = runCatching {
+        val raw = context.applicationContext
+            .getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getString(KEY_SERVER_LABELS, null)
+            ?: return@runCatching null
+        JSONObject(raw).optString(tag).takeIf { it.isNotBlank() }
+    }.getOrNull()
+
+    private fun displayNameForLink(link: String): String {
+        val uri = URI(link.trim())
+        val remark = uri.rawFragment
+            ?.let(::decode)
+            ?.replace(Regex("\\s+"), " ")
+            ?.trim()
+        return remark?.takeIf { it.isNotBlank() }?.take(48)
+            ?: uri.host.orEmpty().take(48).ifBlank { "Unknown server" }
+    }
 
     private fun compileVless(link: String): JSONObject? = runCatching {
         val uri = URI(link.trim())
