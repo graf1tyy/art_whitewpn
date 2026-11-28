@@ -41,7 +41,7 @@ object ArtAutoProfileManager {
     private const val PREFS = "art_auto_profile"
     private const val KEY_UPDATED = "updated_at"
     private const val KEY_PROFILE_REVISION = "profile_revision"
-    private const val PROFILE_REVISION = 14
+    private const val PROFILE_REVISION = 15
     private const val REFRESH_INTERVAL = 60L * 60 * 1000
     private const val MAX_BODY = 4 * 1024 * 1024
     private const val MAX_NODES = 192
@@ -464,7 +464,7 @@ object ArtAutoProfileManager {
         when (transportType) {
             "", "tcp" -> Unit
             "ws" -> {
-                val transport = JSONObject().put("type", "ws").put("path", params["path"] ?: "/")
+                val transport = JSONObject().put("type", "ws").put("path", transportPath(params["path"]))
                 params["host"]?.takeIf { it.isNotBlank() }?.let { transport.put("headers", JSONObject().put("Host", it)) }
                 outbound.put("transport", transport)
             }
@@ -475,18 +475,27 @@ object ArtAutoProfileManager {
                 outbound.put("transport", transport)
             }
             "http" -> {
-                val transport = JSONObject().put("type", "http").put("path", params["path"] ?: "/")
+                val transport = JSONObject().put("type", "http").put("path", transportPath(params["path"]))
                 params["host"]?.takeIf { it.isNotBlank() }?.let { transport.put("host", JSONArray().put(it)) }
                 outbound.put("transport", transport)
             }
             "httpupgrade" -> {
-                val transport = JSONObject().put("type", "httpupgrade").put("path", params["path"] ?: "/")
+                val transport = JSONObject().put("type", "httpupgrade").put("path", transportPath(params["path"]))
                 params["host"]?.takeIf { it.isNotBlank() }?.let { transport.put("headers", JSONObject().put("Host", it)) }
                 outbound.put("transport", transport)
             }
         }
         outbound
     }.getOrNull()
+
+    // The VLESS query parser has already URL-decoded this value. Re-encode it as a URI path
+    // before handing it to sing-box; otherwise literal '%' sequences such as '%..' make
+    // the entire generated profile fail native validation.
+    private fun transportPath(value: String?): String {
+        val path = value?.takeIf { it.isNotBlank() } ?: "/"
+        val safePath = path.filterNot { it.isISOControl() }
+        return URI(null, null, safePath, null).rawPath ?: "/"
+    }
 
     private fun query(raw: String): Map<String, String> = raw.split("&")
         .filter { it.isNotBlank() }
