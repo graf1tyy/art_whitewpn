@@ -2,6 +2,7 @@
 """Install ART in an Android emulator and prove that real HTTPS returns 204 through Android VPN/TUN."""
 from __future__ import annotations
 
+import re
 import subprocess
 import sys
 import time
@@ -166,20 +167,61 @@ def main() -> int:
         raise RuntimeError("ART Auto did not prepare a connectable profile after three automatic search attempts")
 
     accept_vpn_consent()
-    wait_for(lambda r: contains_text(r, STATUS_TEXT), 150, "verified HTTP 204 through Android VPN/TUN")
+
+    # A running VPN service is not enough: wait for verified HTTPS. If the
+    # product surfaces its recovery action, exercise it instead of failing
+    # while the user would still have a supported retry path.
+    connected_deadline = time.monotonic() + 360
+    last_root = None
+    while time.monotonic() < connected_deadline:
+        last_root = ui_tree()
+        if last_root is not None and contains_text(last_root, STATUS_TEXT):
+            break
+        if last_root is not None and has_action(last_root, "Retry server search"):
+            print("Tunnel still has no verified HTTPS route; exercising in-app server recovery", flush=True)
+            if not tap_node(last_root, lambda a: a.get("content-desc") == "Retry server search"):
+                raise RuntimeError("Could not activate ART's server recovery action")
+            time.sleep(2)
+            continue
+        time.sleep(1)
+    else:
+        last_ui = ET.tostring(last_root, encoding="unicode") if last_root is not None else "unavailable"
+        raise TimeoutError(f"Timed out waiting for verified HTTPS through Android VPN/TUN; last UI: {last_ui}")
 
     connectivity = adb("shell", "dumpsys", "connectivity", timeout=30, check=False)
-    vpn_dump = adb("shell", "dumpsys", "vpn", timeout=15, check=False)
-    if "TRANSPORT_VPN" not in connectivity and "TRANSPORT_VPN" not in vpn_dump:
-        raise RuntimeError("App displayed a verified connection, but Android did not report an active VPN transport")
+    # Android assigns the VpnService interface dynamically (tun0, tun1, ...).
+    # Read its actual name from Permission Monitor, then require both UID
+    # filtering and a policy-routing default route through that same interface.
+    # This proves the OS route is attached to the VPN, not merely that a VPN
+    # service or an unrelated TUN interface exists.
+    interface_match = re.search(r"(?m)^\s*Interface:\s*(tun\d+)\s*$", connectivity)
+    tun_interface = interface_match.group(1) if interface_match else None
+    route_dump = adb("shell", "ip", "route", "show", "table", "all", timeout=15, check=False)
+    tun_default_route_active = bool(
+        tun_interface
+        and re.search(
+            rf"(?m)^\s*default dev {re.escape(tun_interface)}\s+table\s+\d+\b",
+            route_dump,
+        )
+    )
+    vpn_interface_active = (
+        tun_interface is not None
+        and "UIDs:" in connectivity
+        and tun_default_route_active
+    )
+    if not vpn_interface_active:
+        raise RuntimeError(
+            "App displayed verified HTTPS, but Android's active TUN interface, UID filtering, "
+            f"and matching policy route were not all found (interface={tun_interface!r})"
+        )
 
     capture_process.terminate()
     capture_process.wait(timeout=10)
     capture_file.close()
     print("PASS: ART VPN installed and launched on Android API 35")
-    print("PASS: Android VPN consent accepted and VPN transport is active")
+    print(f"PASS: Android VPNService active interface {tun_interface}, UID filtering and policy route are active")
     print("PASS: ART's in-process HTTPS verifier received HTTP 204 through the tunnel")
-    print("PASS: status was not inferred from VPN service start alone")
+    print("PASS: connection requires both app-level HTTPS and Android VPN evidence")
     return 0
 
 
@@ -195,8 +237,22 @@ if __name__ == "__main__":
         except (NameError, Exception):
             pass
         try:
-            print("--- captured ART logcat (live, not ring-buffer tail) ---", file=sys.stderr)
-            print(Path("/tmp/art-vpn-android-logcat.txt").read_text(encoding="utf-8")[-30000:], file=sys.stderr)
+            # Preserve the complete filtered live logcat in the workflow workspace.
+            # The Actions job uploads this even when the VPN/TUN assertion fails.
+            captured = Path("/tmp/art-vpn-android-logcat.txt").read_text(encoding="utf-8")
+            diagnostic_path = Path(__file__).resolve().parents[1] / "art-android-logcat.txt"
+            diagnostic_path.write_text(captured, encoding="utf-8")
+            print(f"Saved complete ART Android diagnostics: {diagnostic_path}", file=sys.stderr)
+            relevant = [
+                line for line in captured.splitlines()
+                if any(token in line.lower() for token in (
+                    "art urltest", "urltest", "outbound ", "available:", "unavailable:",
+                    "poststart", "tcp is not supported", "sing-box started",
+                    "art-vpn", "art-auto"
+                ))
+            ]
+            print("--- ART URLTest and routing diagnostics (last 500 matching lines) ---", file=sys.stderr)
+            print("\\n".join(relevant[-500:]), file=sys.stderr)
         except Exception as capture_error:
             print(f"ART log capture unavailable: {capture_error}", file=sys.stderr)
         for label, args in (

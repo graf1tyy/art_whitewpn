@@ -9,6 +9,33 @@ CORE_DIR="$ROOT/.sing-box-v1.14.4"
 CORE_REPO="https://github.com/SagerNet/sing-box.git"
 CORE_TAG="v1.14.4"
 
+# GitHub network hiccups must not leave the native-engine build stalled for
+# the whole Actions timeout. Bound each operation and retry from a clean clone.
+export GIT_TERMINAL_PROMPT=0
+git config --global http.lowSpeedLimit 1024
+git config --global http.lowSpeedTime 60
+
+git_with_retry() {
+  local attempt rc
+  for attempt in 1 2 3; do
+    if timeout --signal=TERM --kill-after=15s 5m git \
+      -c http.lowSpeedLimit=1024 -c http.lowSpeedTime=60 "$@"; then
+      return 0
+    else
+      rc=$?
+      echo "[ART-BUILD] Git operation failed (attempt $attempt/3, exit $rc): $*" >&2
+      if [[ "${1:-}" == "clone" ]]; then
+        local destination="${@: -1}"
+        rm -rf "$destination"
+      fi
+      if [[ "$attempt" -lt 3 ]]; then sleep 5; fi
+    fi
+  done
+  return "$rc"
+}
+
+echo "[ART-BUILD] Git clone/fetch operations are bounded to 5 minutes per attempt, with three attempts"
+
 # Prepare the Android source checkout before creating app/libs. The later app
 # overlay script expects this directory to be a Git repository, and fetches
 # the same pinned upstream commit again before applying ART changes.
@@ -17,16 +44,19 @@ if [[ ! -d "$UPSTREAM_DIR/.git" ]]; then
     echo "Upstream path exists but is not a Git checkout: $UPSTREAM_DIR" >&2
     exit 1
   fi
-  git clone --depth 1 "$UPSTREAM_REPO" "$UPSTREAM_DIR"
+  echo "[ART-BUILD] Cloning pinned Android app source"
+  git_with_retry clone --depth 1 "$UPSTREAM_REPO" "$UPSTREAM_DIR"
 fi
-git -C "$UPSTREAM_DIR" fetch --depth 1 origin "$UPSTREAM_COMMIT"
-git -C "$UPSTREAM_DIR" checkout --detach "$UPSTREAM_COMMIT"
+echo "[ART-BUILD] Fetching pinned Android app commit"
+git_with_retry -C "$UPSTREAM_DIR" fetch --depth 1 origin "$UPSTREAM_COMMIT"
+git_with_retry -C "$UPSTREAM_DIR" checkout --detach "$UPSTREAM_COMMIT"
 
 if [[ ! -d "$CORE_DIR/.git" ]]; then
-  git clone --depth 1 --branch "$CORE_TAG" "$CORE_REPO" "$CORE_DIR"
+  echo "[ART-BUILD] Cloning pinned sing-box core"
+  git_with_retry clone --depth 1 --branch "$CORE_TAG" "$CORE_REPO" "$CORE_DIR"
 else
-  git -C "$CORE_DIR" fetch --depth 1 origin "refs/tags/$CORE_TAG:refs/tags/$CORE_TAG"
-  git -C "$CORE_DIR" checkout --detach "$CORE_TAG"
+  git_with_retry -C "$CORE_DIR" fetch --depth 1 origin "refs/tags/$CORE_TAG:refs/tags/$CORE_TAG"
+  git_with_retry -C "$CORE_DIR" checkout --detach "$CORE_TAG"
 fi
 
 # URLTest uses only nodes that have passed VLESS + TLS + HTTP 204.
@@ -274,6 +304,131 @@ func (g *URLTestGroup) performFailover(network string, failed adapter.Outbound) 
 assert text.count(update_replacement) == 1, "URLTest update helper anchor changed"
 text = text.replace(update_replacement, update_replacement + failover_helper, 1)
 
+# Emit lifecycle checkpoints on Android so a stuck or unstarted URLTest group
+# is distinguishable from a pool containing no healthy servers.
+start_anchor = """		s.group = group
+	case adapter.StartStateStarted:
+		s.group.PostStart()
+		scope.Add(s.group.Close)"""
+start_replacement = """		s.group = group
+		s.logger.Info("ART URLTest group created: candidates=", len(s.tags), " healthURL=", s.link)
+	case adapter.StartStateStarted:
+		s.logger.Info("ART URLTest lifecycle reached Started; scheduling initial health check")
+		s.group.PostStart()
+		s.logger.Info("ART URLTest PostStart returned")
+		scope.Add(s.group.Close)"""
+assert text.count(start_anchor) == 1, "URLTest lifecycle start anchor changed"
+text = text.replace(start_anchor, start_replacement, 1)
+
+post_start_old = """func (g *URLTestGroup) PostStart() {
+	g.access.Lock()
+	defer g.access.Unlock()
+	g.started = true
+	g.lastActive.Store(time.Now())
+	go g.CheckOutbounds(g.ctx, false)
+}"""
+post_start_new = """func (g *URLTestGroup) PostStart() {
+	g.access.Lock()
+	if g.started {
+		g.access.Unlock()
+		return
+	}
+	g.started = true
+	g.lastActive.Store(time.Now())
+	g.logger.Warn("ART URLTest health scheduler started: candidates=", len(g.outbounds), " interval=", g.interval)
+	g.access.Unlock()
+	go func() {
+		startedAt := time.Now()
+		g.CheckOutbounds(g.ctx, false)
+		g.logger.Info("ART URLTest initial check goroutine completed after ", time.Since(startedAt))
+	}()
+}"""
+assert text.count(post_start_old) == 1, "URLTest PostStart anchor changed"
+text = text.replace(post_start_old, post_start_new, 1)
+
+# As a defensive fallback, the first route lookup starts URLTest even if an
+# upstream lifecycle callback was missed. PostStart is idempotent, so this is
+# safe when the normal StartStateStarted callback also runs.
+selected_old = """func (s *URLTest) Selected(network string) adapter.Outbound {
+	var outbound adapter.Outbound"""
+selected_new = """func (s *URLTest) Selected(network string) adapter.Outbound {
+	if s.group == nil {
+		s.logger.Warn("ART URLTest selected before group initialization")
+		return nil
+	}
+	s.group.PostStart()
+	s.group.updateAccess.Lock()
+	defer s.group.updateAccess.Unlock()
+	var outbound adapter.Outbound"""
+assert text.count(selected_old) == 1, "URLTest Selected method anchor changed"
+text = text.replace(selected_old, selected_new, 1)
+assert "s.group.PostStart()\n\ts.group.updateAccess.Lock()\n\tdefer s.group.updateAccess.Unlock()\n\tvar outbound adapter.Outbound" in text
+
+# Reads of the selected outbound happen concurrently with background URLTest
+# updates. Use the same mutex for router selection and reference reporting.
+references_old = """func (s *URLTest) References() []string {
+	group := s.group
+	if group == nil {
+		return nil
+	}
+	var references []string"""
+references_new = """func (s *URLTest) References() []string {
+	group := s.group
+	if group == nil {
+		return nil
+	}
+	group.updateAccess.Lock()
+	defer group.updateAccess.Unlock()
+	var references []string"""
+assert text.count(references_old) == 1, "URLTest References method anchor changed"
+text = text.replace(references_old, references_new, 1)
+assert "defer group.updateAccess.Unlock()" in text, "References() read is not protected"
+
+url_test_old = """func (g *URLTestGroup) urlTest(ctx context.Context, force bool) (map[string]uint16, error) {
+	if g.checking.Swap(true) {
+		return make(map[string]uint16), nil
+	}
+	defer g.checking.Store(false)
+	result := URLTestOutbounds(ctx, g.outbound, g.history, g.logger, g.outbounds, g.link, g.interval, force)
+	g.performUpdateCheck()
+	return result, nil
+}"""
+url_test_new = """func (g *URLTestGroup) urlTest(ctx context.Context, force bool) (map[string]uint16, error) {
+	if g.checking.Swap(true) {
+		g.logger.Warn("ART URLTest check skipped: another check is already running")
+		return make(map[string]uint16), nil
+	}
+	defer g.checking.Store(false)
+	startedAt := time.Now()
+	g.logger.Info("ART URLTest check started: candidates=", len(g.outbounds), " force=", force)
+	result := URLTestOutbounds(ctx, g.outbound, g.history, g.logger, g.outbounds, g.link, g.interval, force)
+	g.performUpdateCheck()
+	g.logger.Info("ART URLTest check finished: healthy=", len(result), "/", len(g.outbounds), " elapsed=", time.Since(startedAt))
+	return result, nil
+}"""
+assert text.count(url_test_old) == 1, "URLTest batch entry anchor changed"
+text = text.replace(url_test_old, url_test_new, 1)
+
+batch_old = """func URLTestOutbounds(ctx context.Context, outboundManager adapter.OutboundManager, history *urltest.HistoryStorage, logger log.Logger, outbounds []adapter.Outbound, link string, interval time.Duration, force bool) map[string]uint16 {
+	b, _ := batch.New(ctx, batch.WithConcurrencyNum[any](32))"""
+batch_new = """func URLTestOutbounds(ctx context.Context, outboundManager adapter.OutboundManager, history *urltest.HistoryStorage, logger log.Logger, outbounds []adapter.Outbound, link string, interval time.Duration, force bool) map[string]uint16 {
+	startedAt := time.Now()
+	logger.Info("ART URLTest batch scheduling: candidates=", len(outbounds), " concurrency=32 force=", force)
+	b, _ := batch.New(ctx, batch.WithConcurrencyNum[any](32))"""
+assert text.count(batch_old) == 1, "URLTest batch scheduling anchor changed"
+text = text.replace(batch_old, batch_new, 1)
+
+wait_old = """	testBatch.test(outbounds, link, interval, force)
+	b.Wait()
+	for _, outboundGroup := range testBatch.groups {"""
+wait_new = """	testBatch.test(outbounds, link, interval, force)
+	logger.Info("ART URLTest batch waiting for ", len(testBatch.checked), " scheduled outbound checks")
+	b.Wait()
+	logger.Info("ART URLTest batch completed: checked=", len(testBatch.checked), " healthy=", len(testBatch.result), " elapsed=", time.Since(startedAt))
+	for _, outboundGroup := range testBatch.groups {"""
+assert text.count(wait_old) == 1, "URLTest batch completion anchor changed"
+text = text.replace(wait_old, wait_new, 1)
+
 assert text.count("performFailover(N.NetworkTCP, outbound)") == 1
 assert text.count("performFailover(N.NetworkUDP, outbound)") == 1
 assert "context.WithTimeout(ctx, 5*time.Second)" in text, "Fast VLESS dial timeout patch missing"
@@ -363,6 +518,29 @@ health_text = health_text.replace(status_before, status_after, 1)
 assert "resp.StatusCode != http.StatusNoContent" in health_text, "Strict HTTP 204 health check missing"
 health_source.write_text(health_text)
 
+# Android's VPNService captures sockets created by the VPN app itself unless
+# each native outbound socket is protected. ART does not enable route.auto_detect_interface
+# (sing-box explicitly rejects that option on Android), so install the platform
+# VpnService.protect callback directly on the native dialer and packet listener.
+dialer_source = core / "common/dialer/default.go"
+dialer_text = dialer_source.read_text()
+protect_anchor = """\tif networkManager != nil {
+\t\tmarkFunc := networkManager.AutoRedirectOutputMarkFunc()"""
+protect_replacement = """\tif C.IsAndroid && networkManager != nil && platformInterface != nil &&
+\t\tplatformInterface.UsePlatformAutoDetectInterfaceControl() && !networkManager.AutoDetectInterface() {
+\t\tprotectFunc := networkManager.ProtectFunc()
+\t\tdialer.Control = control.Append(dialer.Control, protectFunc)
+\t\tlistener.Control = control.Append(listener.Control, protectFunc)
+\t}
+\tif networkManager != nil {
+\t\tmarkFunc := networkManager.AutoRedirectOutputMarkFunc()"""
+assert dialer_text.count(protect_anchor) == 1, "Android dialer protection anchor changed"
+dialer_text = dialer_text.replace(protect_anchor, protect_replacement, 1)
+assert dialer_text.count("platformInterface.UsePlatformAutoDetectInterfaceControl() && !networkManager.AutoDetectInterface()") == 1
+assert dialer_text.count("dialer.Control = control.Append(dialer.Control, protectFunc)") == 1
+assert dialer_text.count("listener.Control = control.Append(listener.Control, protectFunc)") == 1
+dialer_source.write_text(dialer_text)
+
 # Add executable regression tests for success, captive portal and HTTP error responses.
 test_source = Path(sys.argv[2])
 test_destination = core / "common/urltest/urltest_art_test.go"
@@ -373,8 +551,9 @@ print("Patched URLTest: bounded multi-endpoint HTTPS fallback, guarded failover,
 PY
 
 cd "$CORE_DIR"
-echo "[ART-BUILD] Running URLTest regression tests (3 minute limit)"
-go test -timeout 3m ./protocol/group ./common/urltest
+echo "[ART-BUILD] Running URLTest regression tests (8 minute hard limit)"
+timeout --signal=TERM --kill-after=15s 8m go test -v -timeout 3m ./protocol/group ./common/urltest
+echo "[ART-BUILD] URLTest regression tests passed"
 
 GOPATH_DIR="$(go env GOPATH)"
 mkdir -p "$GOPATH_DIR/bin"
@@ -413,11 +592,12 @@ cleanup() {
 trap cleanup EXIT
 
 cd "$CORE_DIR"
-echo "[ART-BUILD] Building multi-ABI Android libbox AAR (30 minute limit)"
+echo "[ART-BUILD] Building multi-ABI Android libbox AAR (20 minute hard limit)"
 # Do not pass -platform android/arm64 here: gomobile's default android target
 # bundles arm, arm64, x86 and x86_64. The APK has an emulator test and a
 # universal split, so every ABI it advertises must ship libbox.so.
-timeout 30m go run ./cmd/internal/build_libbox -target android
+timeout --signal=TERM --kill-after=30s 20m go run ./cmd/internal/build_libbox -target android
+echo "[ART-BUILD] Android libbox AAR build command completed"
 
 test -s "$UPSTREAM_DIR/app/libs/libbox.aar"
 test -s "$UPSTREAM_DIR/app/libs/libbox-legacy.aar"
@@ -438,6 +618,36 @@ for path in sys.argv[1:]:
     missing = required - abis
     if missing:
         raise SystemExit(f"{path} is missing native libbox.so for: {sorted(missing)}")
+PY
+
+# Verify that the patched Go implementation is actually present in the
+# native libraries consumed by the Android app. This prevents a successful
+# gomobile invocation from silently packaging an upstream/stale engine.
+python3 - "$UPSTREAM_DIR/app/libs/libbox.aar" <<'PY'
+import sys
+import zipfile
+
+required_abis = {"arm64-v8a", "x86_64"}
+required_markers = (
+    b"ART URLTest group created: candidates=",
+    b"ART URLTest health scheduler started: candidates=",
+    b"ART URLTest batch completed: checked=",
+)
+with zipfile.ZipFile(sys.argv[1]) as aar:
+    binaries = {
+        entry.split("/")[1]: aar.read(entry)
+        for entry in aar.namelist()
+        if entry.startswith("jni/") and entry.endswith("/libbox.so")
+    }
+missing_abis = required_abis - binaries.keys()
+if missing_abis:
+    raise SystemExit(f"Main libbox AAR is missing ABIs: {sorted(missing_abis)}")
+for abi in sorted(required_abis):
+    binary = binaries[abi]
+    missing_markers = [marker.decode() for marker in required_markers if marker not in binary]
+    if missing_markers:
+        raise SystemExit(f"{abi} libbox.so does not contain ART URLTest patch markers: {missing_markers}")
+    print(f"{abi}: ART URLTest patch markers verified in libbox.so")
 PY
 echo "Built patched libbox AARs:"
 sha256sum "$UPSTREAM_DIR/app/libs/libbox.aar" "$UPSTREAM_DIR/app/libs/libbox-legacy.aar"
