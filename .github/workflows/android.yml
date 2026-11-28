@@ -12,9 +12,9 @@ permissions:
 
 # Do not let a stuck emulator/native build block every later repair attempt.
 concurrency:
-  # Keep one repair build active; a newer commit replaces a stale run.
-  group: art-vpn-repair-build
-  cancel-in-progress: true
+  # Isolate this diagnostic build from stale Actions jobs that stopped reporting progress.
+  group: art-vpn-repair-build-${{ github.run_id }}
+  cancel-in-progress: false
 
 jobs:
   build:
