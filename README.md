@@ -1,34 +1,101 @@
+<div align="center">
+
+<img src="https://raw.githubusercontent.com/graf1tyy/art_whitewpn/main/assets/art-vpn-banner.svg" alt="ART VPN" width="100%">
+
 # ART VPN
 
-ART VPN для Android на основе готового официального Android-клиента sing-box.
+**Android VPN-клиент с автоматическим подбором доступного VLESS-сервера.**
 
-## Основа
+Подключение · проверка реального HTTPS · автоматическое переключение узлов
 
-- Android VPN-служба, TUN, монитор физических сетей, DNS и lifecycle ядра берутся из [SagerNet/sing-box-for-android](https://github.com/SagerNet/sing-box-for-android).
-- Исходная версия зафиксирована на коммите `f87c2ebdb7e34754be751bb5e58926db2fed8f8c`, соответствующем sing-box/libbox 1.14.4.
-- Для движка используется официальный [libbox 1.14.4 AAR](https://github.com/singbox-android/libbox/releases/tag/1.14.4).
-- ART overlay добавляет профиль ART Auto с обновляемым пулом публичных VLESS-конфигураций и встроенной группой sing-box `urltest`, выбирающей узел по доступности через HTTPS.
+[Скачать APK](https://github.com/graf1tyy/art_whitewpn/releases) · [Исходный код](https://github.com/graf1tyy/art_whitewpn) · [Сообщить о проблеме](https://github.com/graf1tyy/art_whitewpn/issues)
 
-## Сборка
+![Android](https://img.shields.io/badge/Android-ARM64-3DDC84?logo=android&logoColor=white)
+![Engine](https://img.shields.io/badge/Engine-sing--box-4776E6)
+![License](https://img.shields.io/badge/License-GPL--3.0--or--later-blue)
+![Build](https://img.shields.io/github/actions/workflow/status/graf1tyy/art_whitewpn/android.yml?branch=main&label=verified%20build&logo=githubactions)
 
-GitHub Actions скачивает закреплённый upstream-исходник, накладывает ART-настройки и собирает ARM64 APK. Локальная сборка:
+</div>
+
+---
+
+## Что такое ART VPN
+
+ART VPN — Android-приложение на базе официального клиента **sing-box**. Вместо ручного выбора конфигурации приложение собирает пул публичных VLESS-узлов, проверяет их доступность и передаёт выбор встроенному механизму sing-box `urltest`.
+
+Цель проекта — сделать подключение простым: открыть приложение, нажать одну кнопку и получить рабочий туннель. Приложение также показывает выбранный сервер после подключения.
+
+## Возможности
+
+| Возможность | Как работает |
+|---|---|
+| **ART Auto** | Автоматически собирает и обновляет пул доступных конфигураций |
+| **Проверка узлов** | Предварительная проверка TCP и последующий тест через sing-box |
+| **Проверка интернета** | HTTPS-проверка до подтверждения успешного подключения |
+| **Автовыбор сервера** | Группа sing-box `urltest` выбирает доступный узел |
+| **Информация о сервере** | Отображает фактически выбранный узел |
+| **Android VPN** | Использует системный VPNService и TUN-интерфейс |
+| **Смена сети** | Повторно проверяет доступность при изменении сети |
+
+## Как устроено подключение
+
+```mermaid
+flowchart TD
+    A[Запуск ART VPN] --> B[Обновление пула VLESS]
+    B --> C[Предварительная TCP-проверка]
+    C --> D[sing-box urltest]
+    D --> E[Выбор доступного сервера]
+    E --> F[Android VPNService / TUN]
+    F --> G[HTTPS-проверка]
+    G --> H[Подключено]
+    H --> I[Мониторинг и смена узла]
+    I --> D
+```
+
+## Скачать
+
+Откройте [страницу релизов](https://github.com/graf1tyy/art_whitewpn/releases) и выберите APK для Android ARM64.
+
+- **Build 218** — проверенная сборка, ранее прошедшая Android API 35 end-to-end проверку.
+- **Build 222** — более поздняя сборка из основной ветки; помечена как предварительный релиз.
+
+> Устанавливайте APK только из релизов этого репозитория. Перед обновлением убедитесь, что архитектура устройства — ARM64.
+
+## Ограничения и честные предупреждения
+
+- Публичные VLESS-серверы принадлежат третьим лицам. Они могут отключаться, менять адреса, перегружаться или переставать работать.
+- Наличие узла в списке не означает, что он доступен именно у вашего оператора.
+- Поддержка сценариев с ограниченными списками разрешённых адресов зависит от того, пропускает ли сеть соединение до конкретного VPN-сервера. **Обход любых белых списков не гарантируется.**
+- Скорость зависит от выбранного узла, нагрузки, маршрута и качества сети.
+- ART VPN не владеет инфраструктурой публичных серверов и не гарантирует их постоянную доступность.
+
+## Технологии
+
+- [SagerNet / sing-box for Android](https://github.com/SagerNet/sing-box-for-android) — Android-приложение, VPNService, TUN и жизненный цикл ядра.
+- [sing-box](https://github.com/SagerNet/sing-box) — сетевое ядро и механизм выбора узла.
+- [libbox Android](https://github.com/singbox-android/libbox) — Android-библиотека ядра.
+- Kotlin, Gradle, Go и GitHub Actions.
+
+Основа upstream зафиксирована на коммите `f87c2ebdb7e34754be751bb5e58926db2fed8f8c`, соответствующем sing-box/libbox 1.14.4.
+
+## Сборка из исходников
+
+Локальная сборка ART overlay:
 
 ```bash
 bash scripts/build-official-art.sh ./upstream
 ```
 
-Потребуются JDK 21, Android SDK 37, NDK 28.0.13004108 и доступ к GitHub Releases.
+Для сборки нужны JDK 21, Android SDK 37, NDK 28.0.13004108 и доступ к GitHub Releases. Основной CI-процесс находится в [android.yml](.github/workflows/android.yml).
 
-## Важные замечания
+## Лицензия и уведомления
 
-- Публичные VLESS-серверы принадлежат третьим лицам; они могут исчезать, перегружаться или быть недоступными в конкретной сети. Наличие сервера в списке не гарантирует его работу.
-- ART Auto использует предварительную проверку TCP-порта с телефона и sing-box `urltest`, который не направляет трафик в непроверенные узлы. Это лучше, чем выбирать только по TCP ping, но не гарантирует идеальную скорость для всех приложений.
-- ART VPN не управляет серверами и не может гарантировать постоянную доступность бесплатных узлов.
-- Код производной сборки распространяется по GPL-3.0-or-later. Сохраняются условия и уведомления лицензии upstream-проекта; имя ART VPN не означает официальной связи с SagerNet.
+Производная сборка распространяется по **GPL-3.0-or-later**. Сохраняются лицензии и уведомления upstream-проектов. ART VPN — независимый проект и не является официальным приложением SagerNet.
 
-## Исходники и лицензии
+Подробности: [LICENSE](LICENSE) · [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
-- [Официальный Android-клиент sing-box](https://github.com/SagerNet/sing-box-for-android)
-- [sing-box core](https://github.com/SagerNet/sing-box)
-- [libbox Android AAR](https://github.com/singbox-android/libbox)
-- Upstream license: GPL-3.0-or-later, с дополнительным ограничением на использование имени исходного приложения в производных работах.
+---
+
+<div align="center">
+  <sub>ART VPN · независимый Android-проект</sub>
+</div>
