@@ -551,8 +551,9 @@ print("Patched URLTest: bounded multi-endpoint HTTPS fallback, guarded failover,
 PY
 
 cd "$CORE_DIR"
-echo "[ART-BUILD] Running URLTest regression tests (3 minute limit)"
-go test -timeout 3m ./protocol/group ./common/urltest
+echo "[ART-BUILD] Running URLTest regression tests (8 minute hard limit)"
+timeout --signal=TERM --kill-after=15s 8m go test -v -timeout 3m ./protocol/group ./common/urltest
+echo "[ART-BUILD] URLTest regression tests passed"
 
 GOPATH_DIR="$(go env GOPATH)"
 mkdir -p "$GOPATH_DIR/bin"
@@ -591,11 +592,12 @@ cleanup() {
 trap cleanup EXIT
 
 cd "$CORE_DIR"
-echo "[ART-BUILD] Building multi-ABI Android libbox AAR (30 minute limit)"
+echo "[ART-BUILD] Building multi-ABI Android libbox AAR (20 minute hard limit)"
 # Do not pass -platform android/arm64 here: gomobile's default android target
 # bundles arm, arm64, x86 and x86_64. The APK has an emulator test and a
 # universal split, so every ABI it advertises must ship libbox.so.
-timeout 30m go run ./cmd/internal/build_libbox -target android
+timeout --signal=TERM --kill-after=30s 20m go run ./cmd/internal/build_libbox -target android
+echo "[ART-BUILD] Android libbox AAR build command completed"
 
 test -s "$UPSTREAM_DIR/app/libs/libbox.aar"
 test -s "$UPSTREAM_DIR/app/libs/libbox-legacy.aar"
