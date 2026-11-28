@@ -7,9 +7,11 @@ UPSTREAM_REPO="https://github.com/SagerNet/sing-box-for-android.git"
 UPSTREAM_COMMIT="f87c2ebdb7e34754be751bb5e58926db2fed8f8c"
 
 if [[ ! -d "$UPSTREAM_DIR/.git" ]]; then
-  git clone "$UPSTREAM_REPO" "$UPSTREAM_DIR"
+  echo "Cloning pinned official Android client source..."
+  timeout --signal=TERM --kill-after=20s 5m git clone "$UPSTREAM_REPO" "$UPSTREAM_DIR"
 fi
-git -C "$UPSTREAM_DIR" fetch --depth 1 origin "$UPSTREAM_COMMIT"
+echo "Fetching pinned official Android client revision..."
+timeout --signal=TERM --kill-after=20s 3m git -C "$UPSTREAM_DIR" fetch --depth 1 origin "$UPSTREAM_COMMIT"
 git -C "$UPSTREAM_DIR" checkout --detach "$UPSTREAM_COMMIT"
 
 python3 - "$UPSTREAM_DIR" "$ROOT" <<'PY'
@@ -226,7 +228,9 @@ test -s "$UPSTREAM_DIR/app/libs/libbox-legacy.aar" || {
 }
 
 cd "$UPSTREAM_DIR"
-./gradlew :app:assembleOtherDebug --no-daemon --stacktrace
+echo "Starting official ART Android APK build (20-minute hard limit)..."
+timeout --signal=TERM --kill-after=30s 20m ./gradlew :app:assembleOtherDebug --no-daemon --stacktrace --console=plain
+echo "Official ART Android APK build completed."
 
 mkdir -p "$ROOT/dist"
 mapfile -t APKS < <(find app/build/outputs/apk/other/debug -type f -name '*.apk' | sort)
