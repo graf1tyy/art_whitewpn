@@ -114,31 +114,59 @@ jobs:
         with:
           gradle-version: "9.7.0"
 
-      # Cache the explicitly created ART debug key so future APK builds retain the same signer.
-      - name: Restore ART signing key
-        uses: actions/cache@v4
-        with:
-          path: ~/.android/debug.keystore
-          key: artvpn-official-debug-keystore-v1
+      # Release builds restore the long-lived signer only from repository secrets.
+      # Pull-request builds receive a disposable key and never get production secrets.
+      - name: Restore official ART signing key from GitHub Secrets
+        if: github.event_name != 'pull_request'
+        shell: bash
+        env:
+          ART_SIGNING_KEYSTORE_BASE64: ${{ secrets.ART_SIGNING_KEYSTORE_BASE64 }}
+          ART_SIGNING_STORE_PASSWORD: ${{ secrets.ART_SIGNING_STORE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          test -n "$ART_SIGNING_KEYSTORE_BASE64" || { echo "Missing ART_SIGNING_KEYSTORE_BASE64 secret" >&2; exit 1; }
+          test -n "$ART_SIGNING_STORE_PASSWORD" || { echo "Missing ART_SIGNING_STORE_PASSWORD secret" >&2; exit 1; }
+          mkdir -p "$HOME/.android"
+          printf '%s' "$ART_SIGNING_KEYSTORE_BASE64" | base64 --decode > "$HOME/.android/debug.keystore"
+          test -s "$HOME/.android/debug.keystore"
+          keytool -list -keystore "$HOME/.android/debug.keystore" \
+            -storepass "$ART_SIGNING_STORE_PASSWORD" -alias androiddebugkey >/dev/null
+          echo "Official ART signer restored from protected repository secrets."
 
-      - name: Create stable ART debug signing key if absent
+      - name: Create disposable signing key for pull-request validation
+        if: github.event_name == 'pull_request'
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p "$HOME/.android"
-          if [[ ! -s "$HOME/.android/debug.keystore" ]]; then
-            keytool -genkeypair -noprompt -v \
-              -keystore "$HOME/.android/debug.keystore" \
-              -storepass android \
-              -alias androiddebugkey \
-              -keypass android \
-              -keyalg RSA -keysize 2048 -validity 10000 \
-              -dname "CN=Android Debug,O=Android,C=US"
-          fi
-          keytool -list -keystore "$HOME/.android/debug.keystore" -storepass android -alias androiddebugkey
+          keytool -genkeypair -noprompt -v \
+            -keystore "$HOME/.android/debug.keystore" \
+            -storepass android \
+            -alias androiddebugkey \
+            -keypass android \
+            -keyalg RSA -keysize 2048 -validity 10000 \
+            -dname "CN=ART VPN PR Validation,O=ART VPN,C=US"
 
       - name: Build the official Android client with ART overlay
+        env:
+          ART_SIGNING_STORE_PASSWORD: ${{ github.event_name == 'pull_request' && 'android' || secrets.ART_SIGNING_STORE_PASSWORD }}
+          ART_SIGNING_KEY_PASSWORD: ${{ github.event_name == 'pull_request' && 'android' || secrets.ART_SIGNING_STORE_PASSWORD }}
         run: bash art/scripts/build-official-art.sh "$GITHUB_WORKSPACE/upstream"
+
+      - name: Verify APK keeps the Build 237 signing certificate
+        shell: bash
+        run: |
+          set -euo pipefail
+          APK="art/dist/ART-VPN-arm64.apk"
+          APKSIGNER="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -n 1)"
+          test -x "$APKSIGNER"
+          ACTUAL_CERT="$("$APKSIGNER" verify --print-certs "$APK" | sed -nE 's/.*certificate SHA-256 digest: ([[:xdigit:]]+).*/\1/p' | head -n 1 | tr '[:upper:]' '[:lower:]')"
+          EXPECTED_CERT="d41e21980316fd9c563c7399c40e3bf02e5df56b1572162818b19805f6e5dd1c"
+          test "$ACTUAL_CERT" = "$EXPECTED_CERT" || {
+            echo "APK signer differs from Build 237; refusing to publish an incompatible update." >&2
+            exit 1
+          }
+          echo "APK signer matches Build 237."
 
       - name: Enable KVM access for the Android emulator
         id: kvm
