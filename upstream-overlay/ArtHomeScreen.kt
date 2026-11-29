@@ -19,9 +19,11 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
@@ -51,12 +53,16 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import java.net.HttpURLConnection
 import java.net.URL
+import java.io.File
 import androidx.compose.ui.platform.LocalContext
 import io.nekohasekai.libbox.OutboundGroup
 import io.nekohasekai.sfa.artvpn.ArtAutoProfileManager
+import io.nekohasekai.sfa.artvpn.ArtReleaseInfo
+import io.nekohasekai.sfa.artvpn.ArtReleaseUpdater
 import io.nekohasekai.sfa.utils.CommandClient
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -78,6 +84,32 @@ internal fun ArtHomeScreen(
     val context = LocalContext.current
     val selectedServer = remember(context, selectedServerTag) {
         selectedServerTag?.let { ArtAutoProfileManager.serverDisplayName(context, it) }
+    }
+
+    var availableUpdate by remember { mutableStateOf<ArtReleaseInfo?>(null) }
+    var downloadedUpdate by remember { mutableStateOf<File?>(null) }
+    var updateDownloading by remember { mutableStateOf(false) }
+    var updateError by remember { mutableStateOf<String?>(null) }
+    var waitingForInstallPermission by remember { mutableStateOf(false) }
+    var installPermissionGranted by remember { mutableStateOf(ArtReleaseUpdater.canInstallPackages(context)) }
+
+    // Check on app start and while the dashboard stays open. WorkManager covers
+    // background checks when the app is not visible.
+    LaunchedEffect(context) {
+        while (true) {
+            runCatching { ArtReleaseUpdater.findAvailableUpdate(context) }
+                .onSuccess { if (it != null) availableUpdate = it }
+                .onFailure { Log.d("ART-UPDATE", "Foreground release check failed: ${it.message}") }
+            delay(30L * 60L * 1000L)
+        }
+    }
+
+    LaunchedEffect(waitingForInstallPermission) {
+        if (waitingForInstallPermission) {
+            while (!ArtReleaseUpdater.canInstallPackages(context)) delay(700L)
+            installPermissionGranted = true
+            waitingForInstallPermission = false
+        }
     }
 
     LaunchedEffect(serviceStatus) {
@@ -322,6 +354,111 @@ internal fun ArtHomeScreen(
                 textAlign = TextAlign.Center,
             )
         }
+    }
+
+    availableUpdate?.let { release ->
+        AlertDialog(
+            onDismissRequest = {
+                ArtReleaseUpdater.dismiss(context, release.tag)
+                availableUpdate = null
+                waitingForInstallPermission = false
+            },
+            title = { Text("Доступно обновление ART VPN") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(release.title, color = Color.White, fontWeight = FontWeight.SemiBold)
+                    Text("Новая версия: ${release.tag}", color = Color(0xFFB7B7B7))
+                    if (release.notes.isNotBlank()) {
+                        Text(release.notes.take(700), color = Color(0xFFB7B7B7))
+                    }
+                    if (updateDownloading) {
+                        androidx.compose.foundation.layout.Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(20.dp),
+                                color = Color.White,
+                                strokeWidth = 2.dp,
+                            )
+                            Text("Скачиваем и проверяем APK…", color = Color.White)
+                        }
+                    }
+                    if (downloadedUpdate != null && !installPermissionGranted) {
+                        Text(
+                            "APK скачан и проверен. Разреши ART VPN устанавливать приложения в настройках Android.",
+                            color = Color(0xFFB7B7B7),
+                        )
+                    }
+                    updateError?.let { Text(it, color = Color(0xFFFF8A80)) }
+                    Text(
+                        "Перед установкой Android покажет системное подтверждение.",
+                        color = Color(0xFF858585),
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !updateDownloading,
+                    onClick = {
+                        val stagedApk = downloadedUpdate
+                        if (stagedApk != null) {
+                            if (ArtReleaseUpdater.canInstallPackages(context)) {
+                                runCatching { ArtReleaseUpdater.install(context, stagedApk) }
+                                    .onFailure { updateError = it.message ?: "Не удалось открыть установщик Android" }
+                            } else {
+                                waitingForInstallPermission = true
+                                runCatching {
+                                    context.startActivity(ArtReleaseUpdater.installPermissionIntent(context))
+                                }.onFailure {
+                                    updateError = it.message ?: "Не удалось открыть настройки установки"
+                                    waitingForInstallPermission = false
+                                }
+                            }
+                        } else {
+                            updateDownloading = true
+                            updateError = null
+                            commandScope.launch {
+                                try {
+                                    val file = ArtReleaseUpdater.downloadAndVerify(context, release)
+                                    downloadedUpdate = file
+                                    installPermissionGranted = ArtReleaseUpdater.canInstallPackages(context)
+                                    if (installPermissionGranted) {
+                                        ArtReleaseUpdater.install(context, file)
+                                    } else {
+                                        waitingForInstallPermission = true
+                                        context.startActivity(ArtReleaseUpdater.installPermissionIntent(context))
+                                    }
+                                } catch (error: Exception) {
+                                    updateError = error.message ?: "Не удалось подготовить обновление"
+                                } finally {
+                                    updateDownloading = false
+                                }
+                            }
+                        }
+                    },
+                ) {
+                    Text(
+                        when {
+                            updateDownloading -> "Скачиваем…"
+                            downloadedUpdate != null && installPermissionGranted -> "Установить обновление"
+                            downloadedUpdate != null -> "Разрешить установку"
+                            else -> "Скачать и установить"
+                        },
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        ArtReleaseUpdater.dismiss(context, release.tag)
+                        availableUpdate = null
+                        waitingForInstallPermission = false
+                    },
+                    enabled = !updateDownloading,
+                ) { Text("Позже") }
+            },
+        )
     }
 }
 
