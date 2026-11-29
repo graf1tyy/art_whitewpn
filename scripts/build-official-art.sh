@@ -16,7 +16,7 @@ git -C "$UPSTREAM_DIR" checkout --detach "$UPSTREAM_COMMIT"
 
 python3 - "$UPSTREAM_DIR" "$ROOT" <<'PY'
 from pathlib import Path
-import re, sys
+import os, re, sys
 
 up = Path(sys.argv[1])
 art = Path(sys.argv[2])
@@ -26,6 +26,13 @@ text = gradle.read_text()
 old = 'applicationId = "io.nekohasekai.sfa"'
 assert text.count(old) == 1, "Upstream applicationId layout changed"
 text = text.replace(old, 'applicationId = "com.artvpn.app"', 1)
+version_code_marker = 'versionCode = getVersionProps("VERSION_CODE").toInt()'
+assert text.count(version_code_marker) == 1, "Unexpected upstream versionCode location"
+text = text.replace(
+    version_code_marker,
+    version_code_marker + '\n        buildConfigField("int", "ART_RELEASE_NUMBER", System.getenv("GITHUB_RUN_NUMBER") ?: "0")',
+    1,
+)
 
 # Give ART a deterministic signing identity. The workflow creates and caches
 # this keystore before Gradle runs; all future APKs then use the same signer.
@@ -57,7 +64,9 @@ gradle.write_text(text)
 
 version = up / "version.properties"
 v = version.read_text()
-v = re.sub(r"(?m)^VERSION_CODE=.*$", "VERSION_CODE=754", v)
+release_number = int(os.environ.get("GITHUB_RUN_NUMBER", "235"))
+version_code = 519 + release_number
+v = re.sub(r"(?m)^VERSION_CODE=.*$", f"VERSION_CODE={version_code}", v)
 v = re.sub(r"(?m)^VERSION_NAME=.*$", "VERSION_NAME=1.0.4", v)
 version.write_text(v)
 
@@ -79,6 +88,11 @@ if network_permission not in m:
     assert m.count(internet_permission) == 1, "Unexpected upstream INTERNET permission marker"
     m = m.replace(internet_permission, internet_permission + "\n" + network_permission, 1)
 
+install_permission = '    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />'
+if install_permission not in m:
+    assert m.count(internet_permission) == 1, "Unexpected install-permission insertion point"
+    m = m.replace(internet_permission, internet_permission + "\n" + install_permission, 1)
+
 m = m.replace('android:icon="@mipmap/ic_launcher"', 'android:icon="@drawable/ic_vpn"')
 if 'android:roundIcon=' not in m:
     m = m.replace('android:icon="@drawable/ic_vpn"', 'android:icon="@drawable/ic_vpn"\n        android:roundIcon="@drawable/ic_vpn"', 1)
@@ -95,6 +109,8 @@ dest = up / "app/src/main/java/io/nekohasekai/sfa/artvpn"
 dest.mkdir(parents=True, exist_ok=True)
 (dest / "ArtAutoProfileManager.kt").write_bytes((art / "upstream-overlay/ArtAutoProfileManager.kt").read_bytes())
 (dest / "ArtAutoProfileWorker.kt").write_bytes((art / "upstream-overlay/ArtAutoProfileWorker.kt").read_bytes())
+(dest / "ArtReleaseUpdater.kt").write_bytes((art / "upstream-overlay/ArtReleaseUpdater.kt").read_bytes())
+(dest / "ArtReleaseCheckWorker.kt").write_bytes((art / "upstream-overlay/ArtReleaseCheckWorker.kt").read_bytes())
 
 application = up / "app/src/main/java/io/nekohasekai/sfa/Application.kt"
 a = application.read_text()
@@ -105,7 +121,26 @@ if "ArtAutoProfileManager.installOrRefresh" not in a:
                 Log.w("Application", "setup libbox: ${it.message}")
             }"""
     assert a.count(needle) == 1, "Unexpected upstream libbox bootstrap location"
-    replacement = """            val artLibboxSetup = runCatching { setupLibbox() }
+    replacement = """            runCatching {
+                val releaseCheck = androidx.work.PeriodicWorkRequestBuilder<
+                    io.nekohasekai.sfa.artvpn.ArtReleaseCheckWorker
+                >(1, java.util.concurrent.TimeUnit.HOURS)
+                    .setConstraints(
+                        androidx.work.Constraints.Builder()
+                            .setRequiredNetworkType(androidx.work.NetworkType.CONNECTED)
+                            .build()
+                    )
+                    .build()
+                androidx.work.WorkManager.getInstance(this@Application).enqueueUniquePeriodicWork(
+                    "art-release-check",
+                    androidx.work.ExistingPeriodicWorkPolicy.UPDATE,
+                    releaseCheck
+                )
+                Log.i("ART-UPDATE", "hourly background GitHub release checks scheduled")
+            }.onFailure {
+                Log.w("ART-UPDATE", "unable to schedule background release checks", it)
+            }
+            val artLibboxSetup = runCatching { setupLibbox() }
             if (artLibboxSetup.isSuccess) {
                 Log.i("ART-BOOT", "libbox setup completed")
                 runCatching {
