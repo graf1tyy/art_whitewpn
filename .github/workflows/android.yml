@@ -133,6 +133,16 @@ jobs:
             -storepass "$ART_SIGNING_STORE_PASSWORD" -alias androiddebugkey >/dev/null
           echo "Official ART signer restored from protected repository secrets."
 
+      - name: Delete the legacy Actions cache containing the signing key
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh api --method DELETE "repos/$GITHUB_REPOSITORY/actions/caches?key=artvpn-official-debug-keystore-v1"
+          echo "Legacy ART signing-key cache deleted."
+
       - name: Create disposable signing key for pull-request validation
         if: github.event_name == 'pull_request'
         shell: bash
@@ -150,7 +160,7 @@ jobs:
       - name: Build the official Android client with ART overlay
         env:
           ART_SIGNING_STORE_PASSWORD: ${{ github.event_name == 'pull_request' && 'android' || secrets.ART_SIGNING_STORE_PASSWORD }}
-          ART_SIGNING_KEY_PASSWORD: ${{ github.event_name == 'pull_request' && 'android' || secrets.ART_SIGNING_STORE_PASSWORD }}
+          ART_SIGNING_KEY_PASSWORD: ${{ github.event_name == 'pull_request' && 'android' || secrets.ART_SIGNING_KEY_PASSWORD }}
         run: bash art/scripts/build-official-art.sh "$GITHUB_WORKSPACE/upstream"
 
       - name: Verify APK keeps the Build 237 signing certificate
