@@ -140,8 +140,13 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          gh api --method DELETE "repos/$GITHUB_REPOSITORY/actions/caches?key=artvpn-official-debug-keystore-v1"
-          echo "Legacy ART signing-key cache deleted."
+          CACHE_COUNT="$(gh api "repos/$GITHUB_REPOSITORY/actions/caches?key=artvpn-official-debug-keystore-v1" --jq '.total_count')"
+          if [[ "$CACHE_COUNT" -gt 0 ]]; then
+            gh api --method DELETE "repos/$GITHUB_REPOSITORY/actions/caches?key=artvpn-official-debug-keystore-v1"
+            echo "Legacy ART signing-key cache deleted."
+          else
+            echo "Legacy ART signing-key cache is already absent."
+          fi
 
       - name: Create disposable signing key for pull-request validation
         if: github.event_name == 'pull_request'
