@@ -34,8 +34,8 @@ text = text.replace(
     1,
 )
 
-# Give ART a deterministic signing identity. The workflow creates and caches
-# this keystore before Gradle runs; all future APKs then use the same signer.
+# Give ART a deterministic signing identity. Release credentials are injected
+# by the GitHub Actions environment; PRs use a disposable validation keystore.
 signing_marker = '    signingConfigs {'
 assert text.count(signing_marker) == 1, "Unexpected upstream signingConfigs layout"
 text = text.replace(
@@ -43,9 +43,9 @@ text = text.replace(
     signing_marker + '''
         create("artDebug") {
             storeFile = file(System.getProperty("user.home") + "/.android/debug.keystore")
-            storePassword = "android"
+            storePassword = System.getenv("ART_SIGNING_STORE_PASSWORD") ?: "android"
             keyAlias = "androiddebugkey"
-            keyPassword = "android"
+            keyPassword = System.getenv("ART_SIGNING_KEY_PASSWORD") ?: "android"
         }
 ''',
     1
