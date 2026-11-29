@@ -94,11 +94,11 @@ assert text.count(concurrency) == 1, "sing-box URLTest concurrency changed"
 text = text.replace(concurrency, "batch.WithConcurrencyNum[any](32)", 1)
 
 # Do not make a dead endpoint cost the full upstream 15-second timeout during
-# each initial URLTest wave. Six seconds still allows TLS/HTTPS verification,
-# while keeping automatic selection responsive on mobile networks.
+# each initial URLTest wave. The longer window lets slow mobile routes complete both probes,
+# while keeping automatic selection bounded on mobile networks.
 probe_timeout = "testCtx, cancel := context.WithTimeout(b.ctx, C.TCPTimeout)"
 assert text.count(probe_timeout) == 1, "URLTest probe timeout source changed"
-text = text.replace(probe_timeout, "testCtx, cancel := context.WithTimeout(b.ctx, 8*time.Second)", 1)
+text = text.replace(probe_timeout, "testCtx, cancel := context.WithTimeout(b.ctx, 11*time.Second)", 1)
 
 # A failed DialContext deleted the health history but left the group's selected
 # pointer intact. URLTest.DialContext then reused that stale pointer forever.
@@ -160,16 +160,16 @@ text = text.replace(listen_select, listen_select_replacement, 1)
 
 # The stock sing-box dial deadline is 15 seconds. A TCP port can accept
 # connections and still never complete a VLESS/TLS handshake, so the user would
-# wait 15 seconds before failover. Bound each actual candidate attempt to 5s.
+# wait 15 seconds before failover. Bound each actual candidate attempt to 8s.
 dial_call = """\tconn, err := outbound.DialContext(ctx, network, destination)"""
-dial_call_replacement = """\tdialContext, cancelDial := context.WithTimeout(ctx, 5*time.Second)
+dial_call_replacement = """\tdialContext, cancelDial := context.WithTimeout(ctx, 8*time.Second)
 \tconn, err := outbound.DialContext(dialContext, network, destination)
 \tcancelDial()"""
 assert text.count(dial_call) == 1, "URLTest TCP dial anchor changed"
 text = text.replace(dial_call, dial_call_replacement, 1)
 
 packet_call = """\tconn, err := outbound.ListenPacket(ctx, destination)"""
-packet_call_replacement = """\tpacketContext, cancelPacket := context.WithTimeout(ctx, 5*time.Second)
+packet_call_replacement = """\tpacketContext, cancelPacket := context.WithTimeout(ctx, 8*time.Second)
 \tconn, err := outbound.ListenPacket(packetContext, destination)
 \tcancelPacket()"""
 assert text.count(packet_call) == 1, "URLTest UDP dial anchor changed"
@@ -431,12 +431,12 @@ text = text.replace(wait_old, wait_new, 1)
 
 assert text.count("performFailover(N.NetworkTCP, outbound)") == 1
 assert text.count("performFailover(N.NetworkUDP, outbound)") == 1
-assert "context.WithTimeout(ctx, 5*time.Second)" in text, "Fast VLESS dial timeout patch missing"
+assert "context.WithTimeout(ctx, 8*time.Second)" in text, "Fast VLESS dial timeout patch missing"
 assert "A node is not eligible merely because it was first in a public feed." in text, "Untested public-feed fallback is not disabled"
 assert "return nil, false" in text, "URLTest still has an unsafe default candidate"
 assert "if outbound, _ := g.Select(N.NetworkTCP); outbound != nil && outbound != g.selectedOutboundTCP {" in text
 assert "if outbound, _ := g.Select(N.NetworkUDP); outbound != nil && outbound != g.selectedOutboundUDP {" in text
-assert "context.WithTimeout(b.ctx, 8*time.Second)" in text
+assert "context.WithTimeout(b.ctx, 11*time.Second)" in text
 assert "s.group.updateAccess.Lock()" in dial_selection_replacement
 
 # URLTest must not depend on a single health-check host: mobile operators
@@ -471,7 +471,7 @@ new_health = """func URLTest(ctx context.Context, link string, detour N.Dialer) 
 \t}
 \tvar lastError error
 \tfor _, probeURL := range links {
-\t\tprobeContext, cancel := context.WithTimeout(ctx, 2600*time.Millisecond)
+\t\tprobeContext, cancel := context.WithTimeout(ctx, 4200*time.Millisecond)
 \t\tmultiplexOutbound, isMultiplexOutbound := common.Cast[adapter.OutboundWithMultiplex](detour)
 \t\tif isMultiplexOutbound && multiplexOutbound.MultiplexEnabled() {
 \t\t\twarmContext := adapter.ContextWithKeepSession(probeContext)
@@ -500,7 +500,7 @@ new_health = """func URLTest(ctx context.Context, link string, detour N.Dialer) 
 \t}
 \treturn 0, lastError
 }"""
-assert "probeContext, cancel := context.WithTimeout(ctx, 2600*time.Millisecond)" in new_health, "Multi-endpoint URLTest deadline missing"
+assert "probeContext, cancel := context.WithTimeout(ctx, 4200*time.Millisecond)" in new_health, "Multi-endpoint URLTest deadline missing"
 assert health_text.count(old_health) == 1, "sing-box URLTest function changed; refusing unsafe patch"
 health_text = health_text.replace(old_health, new_health, 1)
 
