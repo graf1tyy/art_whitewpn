@@ -16,7 +16,6 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.FileProvider
 import androidx.core.content.ContextCompat
 import io.nekohasekai.sfa.BuildConfig
-import io.nekohasekai.sfa.R
 import io.nekohasekai.sfa.compose.MainActivity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
