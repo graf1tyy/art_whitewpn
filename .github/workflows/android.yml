@@ -7,7 +7,6 @@ on:
       - "README.md"
       - "assets/**"
       - ".github/**"
-      - "ops/finalize-art-vpn-237.trigger"
   pull_request:
     branches: [main]
   workflow_dispatch:
