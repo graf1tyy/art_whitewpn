@@ -142,7 +142,7 @@ object ArtReleaseUpdater {
                 }
                 check(connection.url.protocol == "https") { "Загрузка обновления без HTTPS запрещена" }
                 val contentLength = connection.contentLengthLong
-                require(contentLength in 1..MAX_APK_BYTES) { "Некорректный размер APK" }
+                require(contentLength < 0L || contentLength in 1..MAX_APK_BYTES) { "Некорректный размер APK" }
                 val digest = MessageDigest.getInstance("SHA-256")
                 var total = 0L
                 connection.inputStream.use { input ->
@@ -263,9 +263,10 @@ object ArtReleaseUpdater {
         }
     }
 
+    @Suppress("DEPRECATION")
     private fun signingInfoFlags(): Int =
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) PackageManager.GET_SIGNING_CERTIFICATES
-        else @Suppress("DEPRECATION") PackageManager.GET_SIGNATURES
+        else PackageManager.GET_SIGNATURES
 
     @Suppress("DEPRECATION")
     private fun PackageInfo.appVersionCode(): Long =
