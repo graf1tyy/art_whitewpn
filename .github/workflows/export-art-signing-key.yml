@@ -25,6 +25,11 @@ jobs:
           path: ~/.android/debug.keystore
           key: artvpn-official-debug-keystore-v1
 
+      - name: Set up Android build tools for signer verification
+        uses: android-actions/setup-android@v4
+        with:
+          packages: build-tools;35.0.0
+
       - name: Verify the cached key matches the published Build 237 APK
         shell: bash
         env:
@@ -43,8 +48,6 @@ jobs:
           keytool -list -keystore "$HOME/.android/debug.keystore" \
             -storepass android -alias androiddebugkey >/dev/null
 
-          mkdir -p "$RUNNER_TEMP/android-sdk"
-          sdkmanager --install "build-tools;35.0.0" >/dev/null
           APK="$RUNNER_TEMP/ART-VPN-build-237.apk"
           curl --fail --location --silent --show-error \
             "https://github.com/graf1tyy/art_whitewpn/releases/download/v1.0.4-build.237/ART-VPN-arm64.apk" \
