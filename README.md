@@ -8,7 +8,7 @@
 
 Подключение · проверка реального HTTPS · автоматическое переключение узлов
 
-[Скачать APK](https://github.com/graf1tyy/art_whitewpn/releases) · [Исходный код](https://github.com/graf1tyy/art_whitewpn) · [Сообщить о проблеме](https://github.com/graf1tyy/art_whitewpn/issues)
+[Скачать ART VPN 237](https://github.com/graf1tyy/art_whitewpn/releases/download/v1.0.4-build.237/ART-VPN-arm64.apk) · [Все релизы](https://github.com/graf1tyy/art_whitewpn/releases) · [Исходный код](https://github.com/graf1tyy/art_whitewpn) · [Сообщить о проблеме](https://github.com/graf1tyy/art_whitewpn/issues)
 
 ![Android](https://img.shields.io/badge/Android-ARM64-3DDC84?logo=android&logoColor=white)
 ![Engine](https://img.shields.io/badge/Engine-sing--box-4776E6)
@@ -56,18 +56,19 @@ flowchart TD
 
 ## Скачать
 
-Последний стабильный релиз — **Build 222**. Предыдущий стабильный релиз — **Build 218**. Оба APK собраны для Android ARM64.
+Последний стабильный релиз — **ART VPN 1.0.4, Build 237**. Это актуальная ARM64-сборка с автоматической проверкой обновлений.
 
-- **[Build 222 — последний стабильный релиз](https://github.com/graf1tyy/art_whitewpn/releases/tag/v1.0.4-build.222)** · [Скачать APK](https://github.com/graf1tyy/art_whitewpn/releases/download/v1.0.4-build.222/ART-VPN-arm64.apk)
-- **[Build 218 — предыдущий стабильный релиз](https://github.com/graf1tyy/art_whitewpn/releases/tag/v1.0.4-build.218)** · [Скачать APK](https://github.com/graf1tyy/art_whitewpn/releases/download/v1.0.4-build.218/ART-VPN-arm64.apk) · [SHA-256](https://github.com/graf1tyy/art_whitewpn/releases/download/v1.0.4-build.218/ART-VPN-arm64.apk.sha256)
+- **[Build 237 — последний стабильный релиз](https://github.com/graf1tyy/art_whitewpn/releases/tag/v1.0.4-build.237)**
+- **[Скачать ART-VPN-arm64.apk](https://github.com/graf1tyy/art_whitewpn/releases/download/v1.0.4-build.237/ART-VPN-arm64.apk)**
+- SHA-256: `cfa6af1b46cdae274138372431475bf14395a00261f98abf9439cb9d5af21cf1`
 
-Build 218 ранее прошла Android API 35 end-to-end проверку.
+Build 237 прошла CI-проверки ядра VLESS/TLS/Reality и реального HTTPS, а также Android API 35 end-to-end проверку: приложение запускается, Android VPNService поднимает интерфейс TUN, а проверочный HTTPS-запрос получает HTTP 204 через туннель.
 
-> Устанавливайте APK только из релизов этого репозитория. Перед обновлением убедитесь, что архитектура устройства — ARM64.
+> APK предназначен для Android ARM64. Устанавливайте приложение только из релизов этого репозитория. При обновлении поверх предыдущей версии данные сохраняются, если подпись совпадает.
 
 ## Автообновление приложения
 
-ART VPN автоматически проверяет новые GitHub Releases: при открытом приложении — примерно раз в 30 минут, в фоне — примерно раз в час через Android WorkManager. Проверяются и предварительные релизы, чтобы новые сборки не оставались незамеченными. Android может переносить фоновые проверки из-за режима энергосбережения или ограничений сети.
+ART VPN автоматически проверяет GitHub Releases: при открытом приложении — примерно раз в 30 минут, в фоне — примерно раз в час через Android WorkManager. Android может переносить фоновые проверки из-за режима энергосбережения или ограничений сети.
 
 Когда появляется новая сборка, приложение показывает окно обновления; фоновая проверка дополнительно присылает уведомление, если уведомления разрешены. По нажатию ART VPN скачивает APK из этого репозитория и проверяет SHA-256, идентификатор пакета, номер версии и сертификат подписи относительно установленного приложения.
 
