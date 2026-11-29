@@ -57,7 +57,7 @@ gradle.write_text(text)
 
 version = up / "version.properties"
 v = version.read_text()
-v = re.sub(r"(?m)^VERSION_CODE=.*$", "VERSION_CODE=752", v)
+v = re.sub(r"(?m)^VERSION_CODE=.*$", "VERSION_CODE=754", v)
 v = re.sub(r"(?m)^VERSION_NAME=.*$", "VERSION_NAME=1.0.4", v)
 version.write_text(v)
 
