@@ -30,7 +30,7 @@ version_code_marker = 'versionCode = getVersionProps("VERSION_CODE").toInt()'
 assert text.count(version_code_marker) == 1, "Unexpected upstream versionCode location"
 text = text.replace(
     version_code_marker,
-    version_code_marker + '\n        buildConfigField("int", "ART_RELEASE_NUMBER", System.getenv("GITHUB_RUN_NUMBER") ?: "0")',
+    version_code_marker + '\n        buildConfigField("int", "ART_RELEASE_NUMBER", System.getenv("GITHUB_RUN_NUMBER") ?: "235")',
     1,
 )
 
