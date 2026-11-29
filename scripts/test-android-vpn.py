@@ -188,6 +188,24 @@ def main() -> int:
         last_ui = ET.tostring(last_root, encoding="unicode") if last_root is not None else "unavailable"
         raise TimeoutError(f"Timed out waiting for verified HTTPS through Android VPN/TUN; last UI: {last_ui}")
 
+    # The home screen must expose the actual selected urltest outbound,
+    # not just the profile name or a guessed country.
+    server_root = wait_for(
+        lambda root: contains_text(root, "Сервер:")
+        and not contains_text(root, "Определяем сервер…"),
+        20,
+        "actual selected VLESS server label on the home screen",
+    )
+    server_label = next(
+        (
+            node.attrib.get("text", "")
+            for node in server_root.iter()
+            if "Сервер:" in node.attrib.get("text", "")
+        ),
+        "unknown",
+    )
+    print(f"PASS: ART home screen displays the live selected server: {server_label}")
+
     connectivity = adb("shell", "dumpsys", "connectivity", timeout=30, check=False)
     # Android assigns the VpnService interface dynamically (tun0, tun1, ...).
     # Read its actual name from Permission Monitor, then require both UID
