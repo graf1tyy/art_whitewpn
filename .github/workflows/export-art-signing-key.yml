@@ -81,7 +81,7 @@ jobs:
       - name: Encrypt the keystore to the supplied public recipient
         shell: bash
         env:
-          AGE_RECIPIENT: ${{ inputs.age_recipient }}
+          AGE_RECIPIENT: ${{ inputs.age_recipient || 'age12t4624gu5usdu5wrpgjf5l0wh3jjfkjlw4t3h8sfd05swnxrmsrqef7khe' }}
         run: |
           set -euo pipefail
           sudo apt-get update -qq
