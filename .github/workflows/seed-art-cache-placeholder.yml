@@ -1,0 +1,25 @@
+name: Temporary ART cache cleanup compatibility helper
+
+on:
+  workflow_dispatch:
+
+permissions:
+  actions: write
+  contents: read
+
+jobs:
+  seed-placeholder:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Create a harmless placeholder cache entry for the legacy key
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/art-cache-marker"
+          printf 'No signing material in this placeholder.\n' > "$RUNNER_TEMP/art-cache-marker/marker.txt"
+
+      - name: Save harmless placeholder under the legacy cache key
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/art-cache-marker/marker.txt
+          key: artvpn-official-debug-keystore-v1
