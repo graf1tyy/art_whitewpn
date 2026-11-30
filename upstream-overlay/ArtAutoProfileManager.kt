@@ -24,7 +24,6 @@ import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
-import java.net.InetSocketAddress
 import java.net.URI
 import java.net.URL
 import java.net.URLDecoder
@@ -46,8 +45,7 @@ object ArtAutoProfileManager {
     private const val KEY_POOL_ROTATION = "pool_rotation"
     private const val KEY_LAST_APP_OPEN_ATTEMPT = "last_app_open_attempt"
     private const val APP_OPEN_REFRESH_INTERVAL_MS = 10L * 60 * 1000
-    private const val REACHABLE_NODE_WEIGHT = 2
-    private const val PROFILE_REVISION = 20
+    private const val PROFILE_REVISION = 21
     private const val REFRESH_INTERVAL = 60L * 60 * 1000
     private const val MAX_BODY = 4 * 1024 * 1024
     private const val MAX_NODES = 96
@@ -234,43 +232,21 @@ object ArtAutoProfileManager {
             Log.e(TAG, "No supported VLESS configs parsed: links=${links.size}, feedGroups=${feedResults.count { it.isNotEmpty() }}")
             error("Не удалось загрузить поддерживаемые VLESS-конфигурации; текущий профиль ART Auto сохранён.")
         }
-        // Mirror the CI prefilter: first keep nodes whose TCP endpoint is
-        // reachable on the physical network, then let native URLTest perform the
-        // real VLESS + TLS + HTTPS 204 check. This avoids filling the mobile pool
-        // with the first 192 dead entries from public feeds.
+        // TCP reachability does not prove VLESS/TLS/Reality works, and scanning
+        // every feed entry serially in batches delayed first launch by ~9 seconds.
+        // Let sing-box perform the real protocol + HTTPS check on a rotating pool.
+        // Feed groups were already interleaved above, so this preserves source mix.
         val rotationStart = Math.floorMod(
             preferences.getInt(KEY_POOL_ROTATION, 0),
             uniqueLinks.size
         )
         val rotatedLinks = uniqueLinks.drop(rotationStart) + uniqueLinks.take(rotationStart)
-        val tcpReachableLinks = prefilterTcpReachable(rotatedLinks, physicalNetwork)
-        val reachableSet = tcpReachableLinks.toHashSet()
-        val fallbackLinks = rotatedLinks.filterNot { it in reachableSet }
-
-        // TCP-open does not prove that VLESS/TLS/Reality works. Reserve one
-        // third of the 96-node pool for candidates that the quick TCP prefilter
-        // rejected or could not resolve; sing-box performs the real HTTPS test.
-        val selectedLinks = buildList {
-            var reachableIndex = 0
-            var fallbackIndex = 0
-            while (size < MAX_NODES &&
-                (reachableIndex < tcpReachableLinks.size || fallbackIndex < fallbackLinks.size)
-            ) {
-                repeat(REACHABLE_NODE_WEIGHT) {
-                    if (size < MAX_NODES && reachableIndex < tcpReachableLinks.size) {
-                        add(tcpReachableLinks[reachableIndex++])
-                    }
-                }
-                if (size < MAX_NODES && fallbackIndex < fallbackLinks.size) {
-                    add(fallbackLinks[fallbackIndex++])
-                }
-            }
-        }
-        val nextRotation = (rotationStart + MAX_NODES) % uniqueLinks.size
+        val selectedLinks = rotatedLinks.take(MAX_NODES)
+        val nextRotation = (rotationStart + selectedLinks.size) % uniqueLinks.size
         Log.i(
             TAG,
-            "Candidate rotation: start=$rotationStart next=$nextRotation reachable=${tcpReachableLinks.size} " +
-                "fallback=${fallbackLinks.size} selected=${selectedLinks.size}"
+            "Fast candidate rotation: start=$rotationStart next=$nextRotation " +
+                "selected=${selectedLinks.size} fromSupported=${uniqueLinks.size}; native VLESS/TLS/HTTPS tests enabled"
         )
         val serverLabels = JSONObject()
         val outbounds = selectedLinks.mapNotNull { link ->
@@ -308,6 +284,9 @@ object ArtAutoProfileManager {
         val config = JSONObject()
             .put("log", JSONObject().put("level", "info").put("timestamp", true))
             .put("dns", JSONObject()
+                // Prefer IPv4 for early mobile tunnel probes; keep IPv6 as fallback
+                // for networks and destinations that only support it.
+                .put("strategy", "prefer_ipv4")
                 .put("servers", JSONArray().put(JSONObject().put("type", "local").put("tag", "local")))
                 .put("final", "local"))
             .put("inbounds", JSONArray().put(
@@ -497,44 +476,6 @@ object ArtAutoProfileManager {
             params["insecure"].orEmpty(), params["allowInsecure"].orEmpty()
         ).joinToString("\u001f")
     }.getOrNull()
-
-    private suspend fun prefilterTcpReachable(
-        links: List<String>,
-        network: Network
-    ): List<String> {
-        val reachable = mutableListOf<String>()
-        links.chunked(48).forEachIndexed { batchIndex, batch ->
-            val results = coroutineScope {
-                batch.map { link ->
-                    async(Dispatchers.IO) { isTcpReachable(link, network) }
-                }.awaitAll()
-            }
-            batch.forEachIndexed { index, link ->
-                if (results[index]) reachable += link
-            }
-            Log.i(TAG, "TCP prefilter batch ${batchIndex + 1}: ${results.count { it }}/${batch.size} reachable")
-        }
-        return reachable
-    }
-
-    private fun isTcpReachable(link: String, network: Network): Boolean = runCatching {
-        val uri = URI(link.trim())
-        val host = uri.host ?: return@runCatching false
-        val port = uri.port
-        if (port !in 1..65535) return@runCatching false
-
-        // Resolve and connect through the same physical network used for feed
-        // discovery; never let the existing VPN capture its own health probes.
-        val addresses = network.getAllByName(host)
-        addresses.any { address ->
-            runCatching {
-                network.socketFactory.createSocket().use { socket ->
-                    socket.connect(InetSocketAddress(address, port), 1500)
-                }
-                true
-            }.getOrDefault(false)
-        }
-    }.getOrDefault(false)
 
     fun serverDisplayName(context: Context, tag: String): String? = runCatching {
         val raw = context.applicationContext

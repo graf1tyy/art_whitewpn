@@ -78,6 +78,25 @@ require("require(actualDigest == release.sha256)" in updater,
 require("require(signaturesMatch(installed, archive))" in updater,
         "Downloaded APK signing certificate is not compared with the installed app")
 
+# Startup speed: no serial TCP sweep of every feed server; native URLTest remains authoritative.
+require("prefilterTcpReachable" not in manager and "isTcpReachable" not in manager,
+        "Serial TCP prefilter still delays the initial server pool")
+require("val selectedLinks = rotatedLinks.take(MAX_NODES)" in manager,
+        "Fast rotating candidate selection is missing")
+require('put("strategy", "prefer_ipv4")' in manager,
+        "IPv4-preferred DNS strategy is missing")
+require("private suspend fun verifyArtTunnel(): Boolean = withContext(Dispatchers.IO)" in home,
+        "Tunnel verifier is not using the bounded fast path")
+require("connection.connectTimeout = 3_500" in home and "connection.readTimeout = 3_500" in home,
+        "Tunnel verifier request timeouts are not bounded")
+require("coroutineScope" not in home.split("private suspend fun verifyArtTunnel()", 1)[1].split("/** Reads the live selection", 1)[0],
+        "Tunnel verifier still waits for parallel blocking probes")
+test_script = (ROOT / "scripts/test-android-vpn.py").read_text(encoding="utf-8")
+require("profile_ready_seconds > 20" in test_script and "connect_tapped_at + 35" in test_script,
+        "Android emulator latency guard is missing")
+require("verified HTTPS connection established in" in test_script,
+        "Android emulator does not report real connection latency")
+
 # Build safety: tests and signer checks must precede publication.
 require("go test -v -timeout 3m ./protocol/group ./common/urltest" in engine_script,
         "Native URLTest regression tests are missing")
@@ -96,6 +115,9 @@ for python_script in sorted((ROOT / "scripts").glob("*.py")):
     py_compile.compile(str(python_script), cfile=f"/tmp/{python_script.stem}.pyc", doraise=True)
 
 print("PASS: ART manual update button and Compose imports")
+print("PASS: startup pool skips the serial TCP sweep and uses native VLESS/TLS/HTTPS validation")
+print("PASS: IPv4-preferred DNS and bounded first-success tunnel verifier")
+print("PASS: Android emulator enforces profile and verified-connection latency limits")
 print("PASS: periodic APK update worker removed and prior scheduled APK check cancelled")
 print("PASS: hourly server-list refresh remains enabled")
 print("PASS: HTTPS, SHA-256 and APK-signature checks are present")

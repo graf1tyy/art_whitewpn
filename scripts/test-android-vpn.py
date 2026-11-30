@@ -127,6 +127,7 @@ def main() -> int:
     adb("install", "-r", str(apk), timeout=180)
     adb("shell", "pm", "grant", PACKAGE, "android.permission.POST_NOTIFICATIONS", check=False)
     adb("shell", "am", "force-stop", PACKAGE)
+    app_started_at = time.monotonic()
     adb("shell", "am", "start", "-n", ACTIVITY, timeout=30)
 
     def has_action(root: ET.Element, description: str) -> bool:
@@ -145,6 +146,7 @@ def main() -> int:
     # Exercise that built-in path automatically instead of timing out while
     # waiting only for the Connect label.
     connected_action = False
+    connect_tapped_at = None
     for attempt in range(3):
         root = wait_for(
             lambda r: has_action(r, CONNECT_DESC) or has_action(r, "Retry server search"),
@@ -159,19 +161,25 @@ def main() -> int:
                 raise RuntimeError("Could not tap the accessible Retry server search action")
             continue
         if has_action(root, CONNECT_DESC) and tap_node(root, lambda a: a.get("content-desc") == CONNECT_DESC):
+            connect_tapped_at = time.monotonic()
             connected_action = True
             break
         raise RuntimeError("Connect action was visible but could not be activated")
 
-    if not connected_action:
+    if not connected_action or connect_tapped_at is None:
         raise RuntimeError("ART Auto did not prepare a connectable profile after three automatic search attempts")
+
+    profile_ready_seconds = connect_tapped_at - app_started_at
+    print(f"ART Auto profile preparation: {profile_ready_seconds:.1f}s", flush=True)
+    if profile_ready_seconds > 20:
+        raise TimeoutError(f"ART Auto profile preparation took {profile_ready_seconds:.1f}s; target is 20s or less")
 
     accept_vpn_consent()
 
     # A running VPN service is not enough: wait for verified HTTPS. If the
     # product surfaces its recovery action, exercise it instead of failing
     # while the user would still have a supported retry path.
-    connected_deadline = time.monotonic() + 360
+    connected_deadline = connect_tapped_at + 35
     last_root = None
     while time.monotonic() < connected_deadline:
         last_root = ui_tree()
@@ -187,6 +195,9 @@ def main() -> int:
     else:
         last_ui = ET.tostring(last_root, encoding="unicode") if last_root is not None else "unavailable"
         raise TimeoutError(f"Timed out waiting for verified HTTPS through Android VPN/TUN; last UI: {last_ui}")
+
+    connect_elapsed_seconds = time.monotonic() - connect_tapped_at
+    print(f"PASS: verified HTTPS connection established in {connect_elapsed_seconds:.1f}s", flush=True)
 
     # The home screen must expose the actual selected urltest outbound,
     # not just the profile name or a guessed country.

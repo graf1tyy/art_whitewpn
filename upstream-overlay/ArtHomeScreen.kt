@@ -51,14 +51,12 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import io.nekohasekai.sfa.constant.Status
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.net.HttpURLConnection
 import java.net.URL
-import java.util.concurrent.atomic.AtomicInteger
 import java.io.File
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.Lifecycle
@@ -579,37 +577,39 @@ internal fun ArtHomeScreen(
     }
 }
 
-private suspend fun verifyArtTunnel(): Boolean = coroutineScope {
+private suspend fun verifyArtTunnel(): Boolean = withContext(Dispatchers.IO) {
+    // Use a fast path first. The previous parallel implementation waited for
+    // both blocking HttpURLConnection jobs to finish, even after one returned 204.
+    // Sequential bounded probes return immediately on the first verified tunnel.
     val endpoints = listOf(
         "https://www.gstatic.com/generate_204",
         "https://cp.cloudflare.com/generate_204",
     )
-    val result = CompletableDeferred<Boolean>()
-    val remaining = AtomicInteger(endpoints.size)
-    val jobs = endpoints.map { endpoint ->
-        launch(Dispatchers.IO) {
-            var connection: HttpURLConnection? = null
-            try {
-                connection = URL(endpoint).openConnection() as HttpURLConnection
-                connection.connectTimeout = 5_000
-                connection.readTimeout = 5_000
-                connection.requestMethod = "GET"
-                connection.instanceFollowRedirects = false
-                connection.useCaches = false
-                connection.setRequestProperty("Cache-Control", "no-cache")
-                connection.setRequestProperty("User-Agent", "ART-VPN-Android/1.0")
-                if (connection.responseCode == 204) result.complete(true)
-            } catch (_: Exception) {
-                // The other independent endpoint may still verify the tunnel.
-            } finally {
-                connection?.disconnect()
-                if (remaining.decrementAndGet() == 0) result.complete(false)
+    for (endpoint in endpoints) {
+        var connection: HttpURLConnection? = null
+        try {
+            connection = URL(endpoint).openConnection() as HttpURLConnection
+            connection.connectTimeout = 3_500
+            connection.readTimeout = 3_500
+            connection.requestMethod = "GET"
+            connection.instanceFollowRedirects = false
+            connection.useCaches = false
+            connection.setRequestProperty("Cache-Control", "no-cache")
+            connection.setRequestProperty("Connection", "close")
+            connection.setRequestProperty("User-Agent", "ART-VPN-Android/1.0")
+            val status = connection.responseCode
+            if (status == 204) {
+                Log.i("ART-VPN", "Verified HTTPS through VPN tunnel via ${URL(endpoint).host}")
+                return@withContext true
             }
+            Log.d("ART-VPN", "Tunnel probe ${URL(endpoint).host} returned HTTP $status, expected 204")
+        } catch (error: Exception) {
+            Log.d("ART-VPN", "Tunnel probe ${URL(endpoint).host} failed: ${error.message}")
+        } finally {
+            connection?.disconnect()
         }
     }
-    val verified = withTimeoutOrNull(9_000L) { result.await() } ?: false
-    jobs.forEach { it.cancel() }
-    verified
+    false
 }
 
 
