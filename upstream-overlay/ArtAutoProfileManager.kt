@@ -1,6 +1,7 @@
 package io.nekohasekai.sfa.artvpn
 
 import android.content.Context
+import android.content.SharedPreferences
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
@@ -122,6 +123,23 @@ object ArtAutoProfileManager {
         val preferences = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val lastUpdated = preferences.getLong(KEY_UPDATED, 0L)
         val savedRevision = preferences.getInt(KEY_PROFILE_REVISION, 0)
+        val connectivity = app.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        val activeVpn = runCatching {
+            connectivity?.allNetworks?.any { network ->
+                connectivity.getNetworkCapabilities(network)
+                    ?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true
+            } == true
+        }.onFailure {
+            Log.w(TAG, "Unable to inspect active VPN transports: ${it.message}", it)
+        }.getOrDefault(false)
+        if (activeVpn && (fromAppOpen || !force)) {
+            Log.i(
+                TAG,
+                "Skipping passive profile refresh while an Android VPN is active " +
+                    "(fromAppOpen=$fromAppOpen, force=$force)"
+            )
+            return@withContext
+        }
         if (fromAppOpen) {
             val now = System.currentTimeMillis()
             val lastAttempt = preferences.getLong(KEY_LAST_APP_OPEN_ATTEMPT, 0L)
@@ -159,7 +177,6 @@ object ArtAutoProfileManager {
         }
 
         // Bind probes to Wi-Fi/mobile data, never to the VPN being refreshed.
-        val connectivity = app.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
         // Android may start Application before Wi-Fi/mobile data is registered.
         // Wait briefly instead of permanently leaving Connect disabled.
         val physicalNetwork: Network? = withTimeoutOrNull(20_000L) {
@@ -334,12 +351,7 @@ object ArtAutoProfileManager {
             configFile.isFile &&
             runCatching { configFile.readText() == config }.getOrDefault(false)
         if (configUnchanged) {
-            preferences.edit()
-                .putString(KEY_SERVER_LABELS, serverLabels.toString())
-                .putLong(KEY_UPDATED, System.currentTimeMillis())
-                .putInt(KEY_PROFILE_REVISION, PROFILE_REVISION)
-                .putInt(KEY_POOL_ROTATION, nextRotation)
-                .apply()
+            persistServerMetadata(preferences, serverLabels, nextRotation)
             Log.i(TAG, "Server pool config unchanged; skipping profile reload")
             return@withContext
         }
@@ -359,16 +371,36 @@ object ArtAutoProfileManager {
         Settings.selectedProfile = target.id
         Settings.rebuildServiceMode()
         Log.i(TAG, "ART Auto active profile id=${target.id}, serviceMode=${Settings.serviceMode}")
+        // Make new tag-to-name mappings visible before serviceReload emits the
+        // selected outbound to the Compose group monitor.
+        persistServerMetadata(preferences, serverLabels, nextRotation)
         reloadRunningService()
+        Log.i(TAG, "Installed ART Auto profile with ${outbounds.size} unique VLESS candidates (from ${links.size} links)")
+        }
+    }
 
+    private fun persistServerMetadata(
+        preferences: SharedPreferences,
+        labels: JSONObject,
+        nextRotation: Int
+    ) {
+        // Preserve the currently-selected tag while the replacement profile
+        // is loading; merge new names before the command client is notified.
+        val merged = runCatching {
+            JSONObject(preferences.getString(KEY_SERVER_LABELS, null) ?: "{}")
+        }.getOrElse { JSONObject() }
+        val keys = labels.keys()
+        while (keys.hasNext()) {
+            val tag = keys.next()
+            merged.put(tag, labels.optString(tag))
+        }
         preferences.edit()
-            .putString(KEY_SERVER_LABELS, serverLabels.toString())
+            .putString(KEY_SERVER_LABELS, merged.toString())
             .putLong(KEY_UPDATED, System.currentTimeMillis())
             .putInt(KEY_PROFILE_REVISION, PROFILE_REVISION)
             .putInt(KEY_POOL_ROTATION, nextRotation)
             .apply()
-        Log.i(TAG, "Installed ART Auto profile with ${outbounds.size} unique VLESS candidates (from ${links.size} links)")
-        }
+        Log.i(TAG, "Saved display labels for ${labels.length()} current servers before service reload")
     }
 
     private fun reloadRunningService() {
