@@ -231,7 +231,7 @@ internal fun ArtHomeScreen(
         preparing -> "Подготавливаем серверы"
         starting -> "Запускаем VPN"
         stopping -> "Отключаем VPN"
-        connected -> "Подключено · ${selectedServer}"
+        connected -> "Подключено · интернет проверен"
         serverSelectionPending -> "Интернет отвечает, определяем сервер"
         searchRetryAvailable -> "Серверы не отвечают"
         searching -> "Ищем рабочий сервер"
