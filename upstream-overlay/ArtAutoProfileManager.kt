@@ -42,7 +42,11 @@ object ArtAutoProfileManager {
     private const val KEY_UPDATED = "updated_at"
     private const val KEY_PROFILE_REVISION = "profile_revision"
     private const val KEY_SERVER_LABELS = "server_labels"
-    private const val PROFILE_REVISION = 18
+    private const val KEY_POOL_ROTATION = "pool_rotation"
+    private const val KEY_LAST_APP_OPEN_ATTEMPT = "last_app_open_attempt"
+    private const val APP_OPEN_REFRESH_INTERVAL_MS = 10L * 60 * 1000
+    private const val REACHABLE_NODE_WEIGHT = 2
+    private const val PROFILE_REVISION = 19
     private const val REFRESH_INTERVAL = 60L * 60 * 1000
     private const val MAX_BODY = 4 * 1024 * 1024
     private const val MAX_NODES = 96
@@ -101,7 +105,14 @@ object ArtAutoProfileManager {
         )
     )
 
-    suspend fun installOrRefresh(context: Context, force: Boolean = false) = refreshLock.withLock {
+    suspend fun refreshOnAppOpen(context: Context) =
+        installOrRefresh(context, force = true, fromAppOpen = true)
+
+    suspend fun installOrRefresh(
+        context: Context,
+        force: Boolean = false,
+        fromAppOpen: Boolean = false
+    ) = refreshLock.withLock {
         withContext(Dispatchers.IO) {
         val app = context.applicationContext
         Log.i(TAG, "Profile discovery entered force=$force")
@@ -111,6 +122,16 @@ object ArtAutoProfileManager {
         val preferences = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val lastUpdated = preferences.getLong(KEY_UPDATED, 0L)
         val savedRevision = preferences.getInt(KEY_PROFILE_REVISION, 0)
+        if (fromAppOpen) {
+            val now = System.currentTimeMillis()
+            val lastAttempt = preferences.getLong(KEY_LAST_APP_OPEN_ATTEMPT, 0L)
+            val recentAttempt = now - lastAttempt < APP_OPEN_REFRESH_INTERVAL_MS
+            val recentSuccess = now - lastUpdated < APP_OPEN_REFRESH_INTERVAL_MS
+            if (recentAttempt || recentSuccess) {
+                Log.i(TAG, "App-open refresh throttled: recentAttempt=$recentAttempt recentSuccess=$recentSuccess")
+                return@withContext
+            }
+        }
 
         // Never let a stale third-party/default profile run while ART is still
         // preparing its first server set. A failed first import leaves Connect disabled.
@@ -166,6 +187,11 @@ object ArtAutoProfileManager {
             if (existing != null) return@withContext
             error("Android не предоставил приложению физическую сеть с доступом в интернет.")
         }
+        if (fromAppOpen) {
+            preferences.edit()
+                .putLong(KEY_LAST_APP_OPEN_ATTEMPT, System.currentTimeMillis())
+                .apply()
+        }
         Log.i(TAG, "Using physical network for ART feed discovery")
 
         val feedResults = coroutineScope {
@@ -195,14 +221,40 @@ object ArtAutoProfileManager {
         // reachable on the physical network, then let native URLTest perform the
         // real VLESS + TLS + HTTPS 204 check. This avoids filling the mobile pool
         // with the first 192 dead entries from public feeds.
-        val tcpReachableLinks = prefilterTcpReachable(uniqueLinks, physicalNetwork)
-        Log.i(TAG, "TCP reachability prefilter: ${tcpReachableLinks.size}/${uniqueLinks.size} candidates reachable")
-        // Reachability probes are only a prefilter: some carriers and DNS
-        // resolvers can report false negatives. Keep untested supported nodes
-        // as native-urltest fallbacks instead of silently retaining a stale pool.
-        val selectedLinks = (tcpReachableLinks + uniqueLinks.filterNot { it in tcpReachableLinks })
-            .distinct()
-            .take(MAX_NODES)
+        val rotationStart = Math.floorMod(
+            preferences.getInt(KEY_POOL_ROTATION, 0),
+            uniqueLinks.size
+        )
+        val rotatedLinks = uniqueLinks.drop(rotationStart) + uniqueLinks.take(rotationStart)
+        val tcpReachableLinks = prefilterTcpReachable(rotatedLinks, physicalNetwork)
+        val reachableSet = tcpReachableLinks.toHashSet()
+        val fallbackLinks = rotatedLinks.filterNot { it in reachableSet }
+
+        // TCP-open does not prove that VLESS/TLS/Reality works. Reserve one
+        // third of the 96-node pool for candidates that the quick TCP prefilter
+        // rejected or could not resolve; sing-box performs the real HTTPS test.
+        val selectedLinks = buildList {
+            var reachableIndex = 0
+            var fallbackIndex = 0
+            while (size < MAX_NODES &&
+                (reachableIndex < tcpReachableLinks.size || fallbackIndex < fallbackLinks.size)
+            ) {
+                repeat(REACHABLE_NODE_WEIGHT) {
+                    if (size < MAX_NODES && reachableIndex < tcpReachableLinks.size) {
+                        add(tcpReachableLinks[reachableIndex++])
+                    }
+                }
+                if (size < MAX_NODES && fallbackIndex < fallbackLinks.size) {
+                    add(fallbackLinks[fallbackIndex++])
+                }
+            }
+        }
+        val nextRotation = (rotationStart + MAX_NODES) % uniqueLinks.size
+        Log.i(
+            TAG,
+            "Candidate rotation: start=$rotationStart next=$nextRotation reachable=${tcpReachableLinks.size} " +
+                "fallback=${fallbackLinks.size} selected=${selectedLinks.size}"
+        )
         val serverLabels = JSONObject()
         val outbounds = selectedLinks.mapNotNull { link ->
             compileVless(link)?.also { outbound ->
@@ -277,6 +329,20 @@ object ArtAutoProfileManager {
             java.io.File(directory, "art-auto.json")
         }
         configFile.parentFile?.mkdirs()
+        val configUnchanged = existing != null &&
+            target.typed.path == configFile.absolutePath &&
+            configFile.isFile &&
+            runCatching { configFile.readText() == config }.getOrDefault(false)
+        if (configUnchanged) {
+            preferences.edit()
+                .putString(KEY_SERVER_LABELS, serverLabels.toString())
+                .putLong(KEY_UPDATED, System.currentTimeMillis())
+                .putInt(KEY_PROFILE_REVISION, PROFILE_REVISION)
+                .putInt(KEY_POOL_ROTATION, nextRotation)
+                .apply()
+            Log.i(TAG, "Server pool config unchanged; skipping profile reload")
+            return@withContext
+        }
         configFile.writeText(config)
         target.typed.path = configFile.absolutePath
 
@@ -299,6 +365,7 @@ object ArtAutoProfileManager {
             .putString(KEY_SERVER_LABELS, serverLabels.toString())
             .putLong(KEY_UPDATED, System.currentTimeMillis())
             .putInt(KEY_PROFILE_REVISION, PROFILE_REVISION)
+            .putInt(KEY_POOL_ROTATION, nextRotation)
             .apply()
         Log.i(TAG, "Installed ART Auto profile with ${outbounds.size} unique VLESS candidates (from ${links.size} links)")
         }
