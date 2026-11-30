@@ -81,7 +81,7 @@ require("require(signaturesMatch(installed, archive))" in updater,
 # Build safety: tests and signer checks must precede publication.
 require("go test -v -timeout 3m ./protocol/group ./common/urltest" in engine_script,
         "Native URLTest regression tests are missing")
-require("EXPECTED_CERT = \"d41e21980316fd9c563c7399c40e3bf02e5df56b1572162818b19805f6e5dd1c\"" in workflow,
+require(re.search(r'EXPECTED_CERT\s*=\s*"d41e21980316fd9c563c7399c40e3bf02e5df56b1572162818b19805f6e5dd1c"', workflow),
         "Build 237 signing-certificate guard is missing")
 signer_step = workflow.find("name: Verify APK keeps the Build 237 signing certificate")
 android_test_step = workflow.find("name: Verify Android VPNService, TUN routing and HTTPS on emulator")
