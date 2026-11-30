@@ -93,8 +93,6 @@ internal fun ArtHomeScreen(
     val selectedServer = remember(context, selectedServerTag, groupRevision) {
         selectedServerTag?.let { ArtAutoProfileManager.serverDisplayName(context, it) }
     }
-    val serverSelected = selectedServerTag != null && !selectedServer.isNullOrBlank()
-    val latestServerSelected by rememberUpdatedState(serverSelected)
     val latestSelectedServerTag by rememberUpdatedState(selectedServerTag)
     val latestSelectedServer by rememberUpdatedState(selectedServer)
 
@@ -127,6 +125,8 @@ internal fun ArtHomeScreen(
     }
 
     var availableUpdate by remember { mutableStateOf<ArtReleaseInfo?>(null) }
+    var updateCheckInProgress by remember { mutableStateOf(false) }
+    var updateCheckMessage by remember { mutableStateOf<String?>(null) }
     var downloadedUpdate by remember { mutableStateOf<File?>(null) }
     var updateDownloading by remember { mutableStateOf(false) }
     var updateError by remember { mutableStateOf<String?>(null) }
@@ -273,6 +273,7 @@ internal fun ArtHomeScreen(
         modifier = modifier.fillMaxSize(),
         color = Color(0xFF090909),
     ) {
+        Box(modifier = Modifier.fillMaxSize()) {
         Column(
             modifier = Modifier.fillMaxSize(),
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -406,7 +407,6 @@ internal fun ArtHomeScreen(
             Text(
                 text = when {
                     connected -> "Трафик проходит через VPN"
-                    serverSelectionPending -> "Ждём подтверждения выбранного сервера"
                     preparationTimedOut || searchRetryAvailable -> "Обновить список рабочих серверов"
                     else -> "Автоматический подбор лучшего сервера"
                 },
@@ -415,6 +415,72 @@ internal fun ArtHomeScreen(
                 textAlign = TextAlign.Center,
             )
         }
+
+        // Small manual update check in the top-right corner.
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(top = 14.dp, end = 14.dp)
+                .size(42.dp)
+                .clip(CircleShape)
+                .background(Color(0xFF191919))
+                .border(1.dp, Color(0xFF454545), CircleShape)
+                .semantics(mergeDescendants = true) {
+                    contentDescription = "Check for updates"
+                    role = Role.Button
+                }
+                .clickable(enabled = !updateCheckInProgress) {
+                    if (!updateCheckInProgress) {
+                        updateCheckInProgress = true
+                        updateCheckMessage = null
+                        commandScope.launch {
+                            try {
+                                val release = ArtReleaseUpdater.findAvailableUpdate(context)
+                                if (release != null) {
+                                    availableUpdate = release
+                                } else {
+                                    updateCheckMessage = "Обновлений нет. Установлена последняя версия ART VPN."
+                                }
+                            } catch (error: Exception) {
+                                Log.w("ART-UPDATE", "Manual update check failed: ${error.message}", error)
+                                updateCheckMessage = "Не удалось проверить обновления. ${error.message ?: "Проверь интернет."}"
+                            } finally {
+                                updateCheckInProgress = false
+                            }
+                        }
+                    }
+                },
+            contentAlignment = Alignment.Center,
+        ) {
+            if (updateCheckInProgress) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(17.dp),
+                    color = Color.White,
+                    strokeWidth = 2.dp,
+                )
+            } else {
+                Text(
+                    text = "↻",
+                    color = Color.White,
+                    fontSize = 21.sp,
+                    fontWeight = FontWeight.Medium,
+                )
+            }
+        }
+        }
+    }
+
+    updateCheckMessage?.let { message ->
+        AlertDialog(
+            onDismissRequest = { updateCheckMessage = null },
+            title = { Text("Проверка обновлений") },
+            text = { Text(message) },
+            confirmButton = {
+                TextButton(onClick = { updateCheckMessage = null }) {
+                    Text("Понятно")
+                }
+            },
+        )
     }
 
     availableUpdate?.let { release ->
