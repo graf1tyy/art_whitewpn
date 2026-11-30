@@ -110,7 +110,6 @@ dest.mkdir(parents=True, exist_ok=True)
 (dest / "ArtAutoProfileManager.kt").write_bytes((art / "upstream-overlay/ArtAutoProfileManager.kt").read_bytes())
 (dest / "ArtAutoProfileWorker.kt").write_bytes((art / "upstream-overlay/ArtAutoProfileWorker.kt").read_bytes())
 (dest / "ArtReleaseUpdater.kt").write_bytes((art / "upstream-overlay/ArtReleaseUpdater.kt").read_bytes())
-(dest / "ArtReleaseCheckWorker.kt").write_bytes((art / "upstream-overlay/ArtReleaseCheckWorker.kt").read_bytes())
 
 application = up / "app/src/main/java/io/nekohasekai/sfa/Application.kt"
 a = application.read_text()
@@ -122,23 +121,11 @@ if "ArtAutoProfileManager.installOrRefresh" not in a:
             }"""
     assert a.count(needle) == 1, "Unexpected upstream libbox bootstrap location"
     replacement = """            runCatching {
-                val releaseCheck = androidx.work.PeriodicWorkRequestBuilder<
-                    io.nekohasekai.sfa.artvpn.ArtReleaseCheckWorker
-                >(1, java.util.concurrent.TimeUnit.HOURS)
-                    .setConstraints(
-                        androidx.work.Constraints.Builder()
-                            .setRequiredNetworkType(androidx.work.NetworkType.CONNECTED)
-                            .build()
-                    )
-                    .build()
-                androidx.work.WorkManager.getInstance(this@Application).enqueueUniquePeriodicWork(
-                    "art-release-check",
-                    androidx.work.ExistingPeriodicWorkPolicy.UPDATE,
-                    releaseCheck
-                )
-                Log.i("ART-UPDATE", "hourly background GitHub release checks scheduled")
+                androidx.work.WorkManager.getInstance(this@Application)
+                    .cancelUniqueWork("art-release-check")
+                Log.i("ART-UPDATE", "automatic GitHub release checks disabled; use the update button")
             }.onFailure {
-                Log.w("ART-UPDATE", "unable to schedule background release checks", it)
+                Log.w("ART-UPDATE", "unable to cancel old background release checks", it)
             }
             val artLibboxSetup = runCatching { setupLibbox() }
             if (artLibboxSetup.isSuccess) {
