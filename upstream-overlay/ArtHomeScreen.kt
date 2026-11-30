@@ -28,6 +28,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -59,6 +60,9 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.io.File
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import io.nekohasekai.libbox.OutboundGroup
 import io.nekohasekai.sfa.artvpn.ArtAutoProfileManager
 import io.nekohasekai.sfa.artvpn.ArtReleaseInfo
@@ -82,8 +86,38 @@ internal fun ArtHomeScreen(
     val serverMonitor = remember(commandScope) { ArtServerMonitor(commandScope) }
     val selectedServerTag by serverMonitor.selectedTag.collectAsState()
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val latestServiceStatus by rememberUpdatedState(serviceStatus)
     val selectedServer = remember(context, selectedServerTag) {
         selectedServerTag?.let { ArtAutoProfileManager.serverDisplayName(context, it) }
+    }
+    val serverSelected = selectedServerTag != null && !selectedServer.isNullOrBlank()
+    val latestServerSelected by rememberUpdatedState(serverSelected)
+    val latestSelectedServerTag by rememberUpdatedState(selectedServerTag)
+    val latestSelectedServer by rememberUpdatedState(selectedServer)
+
+    // Refresh a stale pool when the app returns to the foreground, but never
+    // reload a live VPN profile merely because the user opened the dashboard.
+    DisposableEffect(lifecycleOwner, context) {
+        val refreshWhenStopped = {
+            if (latestServiceStatus == Status.Stopped) {
+                commandScope.launch {
+                    runCatching {
+                        ArtAutoProfileManager.refreshOnAppOpen(context)
+                    }.onFailure {
+                        Log.w("ART-BOOT", "Foreground server refresh failed: ${it.message}", it)
+                    }
+                }
+            }
+        }
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_START) refreshWhenStopped()
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+            refreshWhenStopped()
+        }
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     var availableUpdate by remember { mutableStateOf<ArtReleaseInfo?>(null) }
@@ -113,6 +147,7 @@ internal fun ArtHomeScreen(
     }
 
     LaunchedEffect(serviceStatus) {
+        Log.i("ART-VPN", "VPN service status changed: $serviceStatus")
         if (serviceStatus == Status.Started) serverMonitor.connect() else serverMonitor.disconnect()
     }
     DisposableEffect(serverMonitor) {
@@ -142,28 +177,39 @@ internal fun ArtHomeScreen(
         if (serviceStatus == Status.Started) {
             var failedSince = SystemClock.elapsedRealtime()
             var lastRecoveryAt = 0L
+            var lastDiagnosticAt = 0L
             while (true) {
-                val verified = verifyArtTunnel()
-                tunnelVerified = verified
+                val httpsVerified = verifyArtTunnel()
+                tunnelVerified = httpsVerified
+                val ready = httpsVerified && latestServerSelected
                 val now = SystemClock.elapsedRealtime()
-                if (verified) {
+                if (ready) {
                     failedSince = now
                     lastRecoveryAt = 0L
+                    lastDiagnosticAt = 0L
                     tunnelRetryAvailable = false
                 } else {
                     val unavailableFor = now - failedSince
-                    if (unavailableFor >= 90_000L &&
-                        (lastRecoveryAt == 0L || now - lastRecoveryAt >= 180_000L)
+                    if (now - lastDiagnosticAt >= 15_000L) {
+                        lastDiagnosticAt = now
+                        Log.w(
+                            "ART-VPN",
+                            "Connection not ready: https=$httpsVerified selectedTag=$latestSelectedServerTag " +
+                                "serverLabelPresent=${!latestSelectedServer.isNullOrBlank()} elapsedMs=$unavailableFor"
+                        )
+                    }
+                    if (unavailableFor >= 18_000L &&
+                        (lastRecoveryAt == 0L || now - lastRecoveryAt >= 60_000L)
                     ) {
                         lastRecoveryAt = now
-                        Log.w("ART-VPN", "Tunnel has no verified HTTPS route; refreshing VLESS server pool")
+                        Log.w("ART-VPN", "No stable selected VLESS server; refreshing and rotating server pool")
                         onRetry()
                     }
-                    if (lastRecoveryAt != 0L && now - lastRecoveryAt >= 45_000L) {
+                    if (lastRecoveryAt != 0L && now - lastRecoveryAt >= 35_000L) {
                         tunnelRetryAvailable = true
                     }
                 }
-                delay(if (verified) 12_000L else 1_200L)
+                delay(if (ready) 12_000L else 1_500L)
             }
         }
     }
@@ -172,8 +218,9 @@ internal fun ArtHomeScreen(
     val starting = serviceStatus == Status.Starting
     val stopping = serviceStatus == Status.Stopping
     val running = serviceStatus == Status.Started
-    val connected = running && tunnelVerified
-    val searching = running && !tunnelVerified
+    val connected = running && tunnelVerified && serverSelected
+    val serverSelectionPending = running && tunnelVerified && !serverSelected
+    val searching = running && !connected
     val searchRetryAvailable = running && tunnelRetryAvailable
     val busy = preparing || starting || stopping || (searching && !searchRetryAvailable)
     val buttonEnabled = (serviceStatus == Status.Stopped && canConnect) ||
@@ -184,7 +231,8 @@ internal fun ArtHomeScreen(
         preparing -> "Подготавливаем серверы"
         starting -> "Запускаем VPN"
         stopping -> "Отключаем VPN"
-        connected -> "Подключено · интернет проверен"
+        connected -> "Подключено · ${selectedServer}"
+        serverSelectionPending -> "Интернет отвечает, определяем сервер"
         searchRetryAvailable -> "Серверы не отвечают"
         searching -> "Ищем рабочий сервер"
         else -> "Готово к подключению"
@@ -346,6 +394,7 @@ internal fun ArtHomeScreen(
             Text(
                 text = when {
                     connected -> "Трафик проходит через VPN"
+                    serverSelectionPending -> "Ждём подтверждения выбранного сервера"
                     preparationTimedOut || searchRetryAvailable -> "Обновить список рабочих серверов"
                     else -> "Автоматический подбор лучшего сервера"
                 },
@@ -514,13 +563,18 @@ private class ArtServerMonitor(scope: CoroutineScope) : CommandClient.Handler {
     }
 
     override fun onDisconnected() {
+        Log.w("ART-VPN", "Command client disconnected from sing-box group monitor")
         _selectedTag.value = null
     }
 
     override fun updateGroups(newGroups: MutableList<OutboundGroup>) {
-        _selectedTag.value = newGroups
+        val nextTag = newGroups
             .firstOrNull { it.tag == "art-auto" }
             ?.selected
             ?.takeIf { it.startsWith("art-") }
+        if (nextTag != _selectedTag.value) {
+            Log.i("ART-VPN", "Live urltest selection changed: ${nextTag ?: "none"}")
+            _selectedTag.value = nextTag
+        }
     }
 }
