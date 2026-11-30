@@ -50,14 +50,14 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import io.nekohasekai.sfa.constant.Status
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.concurrent.atomic.AtomicInteger
 import java.io.File
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.Lifecycle
@@ -187,7 +187,9 @@ internal fun ArtHomeScreen(
             while (true) {
                 val httpsVerified = verifyArtTunnel()
                 tunnelVerified = httpsVerified
-                val ready = httpsVerified && latestServerSelected
+                // A missing display label is not a tunnel failure. Only verified
+                // HTTPS traffic should suppress recovery or trigger a reconnect.
+                val ready = httpsVerified
                 val now = SystemClock.elapsedRealtime()
                 if (ready) {
                     failedSince = now
@@ -204,14 +206,14 @@ internal fun ArtHomeScreen(
                                 "serverLabelPresent=${!latestSelectedServer.isNullOrBlank()} elapsedMs=$unavailableFor"
                         )
                     }
-                    if (unavailableFor >= 18_000L &&
-                        (lastRecoveryAt == 0L || now - lastRecoveryAt >= 60_000L)
+                    if (unavailableFor >= 35_000L &&
+                        (lastRecoveryAt == 0L || now - lastRecoveryAt >= 90_000L)
                     ) {
                         lastRecoveryAt = now
-                        Log.w("ART-VPN", "No stable selected VLESS server; refreshing and rotating server pool")
+                        Log.w("ART-VPN", "HTTPS tunnel verification failed for 35s; refreshing and rotating server pool")
                         onRetry()
                     }
-                    if (lastRecoveryAt != 0L && now - lastRecoveryAt >= 35_000L) {
+                    if (lastRecoveryAt != 0L && now - lastRecoveryAt >= 60_000L) {
                         tunnelRetryAvailable = true
                     }
                 }
@@ -225,6 +227,7 @@ internal fun ArtHomeScreen(
     val starting = serviceStatus == Status.Starting
     val stopping = serviceStatus == Status.Stopping
     val running = serviceStatus == Status.Started
+    // Real HTTPS traffic is authoritative; server-name discovery is presentation only.
     val connected = running && tunnelVerified && serverSelected
     val serverSelectionPending = running && tunnelVerified && !serverSelected
     val searching = running && !connected
@@ -522,36 +525,37 @@ internal fun ArtHomeScreen(
     }
 }
 
-private suspend fun verifyArtTunnel(): Boolean {
+private suspend fun verifyArtTunnel(): Boolean = coroutineScope {
     val endpoints = listOf(
         "https://www.gstatic.com/generate_204",
         "https://cp.cloudflare.com/generate_204",
     )
-    return withTimeoutOrNull(9_000L) {
-        coroutineScope {
-            endpoints.map { endpoint ->
-                async(Dispatchers.IO) {
-                    var connection: HttpURLConnection? = null
-                    try {
-                        connection = URL(endpoint).openConnection() as HttpURLConnection
-                        connection.connectTimeout = 5_000
-                        connection.readTimeout = 5_000
-                        connection.requestMethod = "GET"
-                        connection.instanceFollowRedirects = false
-                        connection.useCaches = false
-                        connection.setRequestProperty("Cache-Control", "no-cache")
-                        connection.setRequestProperty("User-Agent", "ART-VPN-Android/1.0")
-                        val code = connection.responseCode
-                        code == 204
-                    } catch (_: Exception) {
-                        false
-                    } finally {
-                        connection?.disconnect()
-                    }
-                }
-            }.awaitAll().any { it }
+    val result = CompletableDeferred<Boolean>()
+    val remaining = AtomicInteger(endpoints.size)
+    val jobs = endpoints.map { endpoint ->
+        launch(Dispatchers.IO) {
+            var connection: HttpURLConnection? = null
+            try {
+                connection = URL(endpoint).openConnection() as HttpURLConnection
+                connection.connectTimeout = 5_000
+                connection.readTimeout = 5_000
+                connection.requestMethod = "GET"
+                connection.instanceFollowRedirects = false
+                connection.useCaches = false
+                connection.setRequestProperty("Cache-Control", "no-cache")
+                connection.setRequestProperty("User-Agent", "ART-VPN-Android/1.0")
+                if (connection.responseCode == 204) result.complete(true)
+            } catch (_: Exception) {
+                // The other independent endpoint may still verify the tunnel.
+            } finally {
+                connection?.disconnect()
+                if (remaining.decrementAndGet() == 0) result.complete(false)
+            }
         }
-    } ?: false
+    }
+    val verified = withTimeoutOrNull(9_000L) { result.await() } ?: false
+    jobs.forEach { it.cancel() }
+    verified
 }
 
 
