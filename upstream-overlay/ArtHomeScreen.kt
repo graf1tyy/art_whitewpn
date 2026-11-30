@@ -227,9 +227,8 @@ internal fun ArtHomeScreen(
     val starting = serviceStatus == Status.Starting
     val stopping = serviceStatus == Status.Stopping
     val running = serviceStatus == Status.Started
-    // Real HTTPS traffic is authoritative; server-name discovery is presentation only.
-    val connected = running && tunnelVerified && serverSelected
-    val serverSelectionPending = running && tunnelVerified && !serverSelected
+    // Real HTTPS traffic is authoritative; the live server label is presentation only.
+    val connected = running && tunnelVerified
     val searching = running && !connected
     val searchRetryAvailable = running && tunnelRetryAvailable
     val busy = preparing || starting || stopping || (searching && !searchRetryAvailable)
@@ -245,7 +244,6 @@ internal fun ArtHomeScreen(
         starting -> "Запускаем VPN"
         stopping -> "Отключаем VPN"
         connected -> "Подключено · интернет проверен"
-        serverSelectionPending -> "Интернет отвечает, определяем сервер"
         searchRetryAvailable -> "Серверы не отвечают"
         searching -> "Ищем рабочий сервер"
         else -> "Готово к подключению"
