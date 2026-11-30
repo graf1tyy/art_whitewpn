@@ -119,7 +119,7 @@ def main() -> int:
     capture_path = Path("/tmp/art-vpn-android-logcat.txt")
     capture_file = capture_path.open("w", encoding="utf-8")
     capture_process = subprocess.Popen(
-        ["adb", "logcat", "-v", "time", "-s", "ART-BOOT:V", "ART-AUTO:V", "Application:V", "BoxService:V", "sing-box:V", "AndroidRuntime:E"],
+        ["adb", "logcat", "-v", "time", "-s", "ART-BOOT:V", "ART-AUTO:V", "ART-VPN:V", "Application:V", "BoxService:V", "VPNService:V", "sing-box:V", "AndroidRuntime:E"],
         text=True,
         stdout=capture_file,
         stderr=subprocess.DEVNULL,
@@ -325,7 +325,7 @@ if __name__ == "__main__":
                 adb(
                     "logcat", "-d", "-v", "time",
                     "-s", "ART-BOOT:V", "ART-AUTO:V", "Application:V",
-                    "BoxService:V", "AndroidRuntime:E",
+                    "BoxService:V", "ART-VPN:V", "VPNService:V", "AndroidRuntime:E",
                     timeout=30, check=False
                 )[-30000:],
                 file=sys.stderr,
