@@ -88,7 +88,9 @@ internal fun ArtHomeScreen(
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val latestServiceStatus by rememberUpdatedState(serviceStatus)
-    val selectedServer = remember(context, selectedServerTag) {
+    var appOpenRefreshInProgress by remember { mutableStateOf(false) }
+    val groupRevision by serverMonitor.groupRevision.collectAsState()
+    val selectedServer = remember(context, selectedServerTag, groupRevision) {
         selectedServerTag?.let { ArtAutoProfileManager.serverDisplayName(context, it) }
     }
     val serverSelected = selectedServerTag != null && !selectedServer.isNullOrBlank()
@@ -100,12 +102,16 @@ internal fun ArtHomeScreen(
     // reload a live VPN profile merely because the user opened the dashboard.
     DisposableEffect(lifecycleOwner, context) {
         val refreshWhenStopped = {
-            if (latestServiceStatus == Status.Stopped) {
+            if (latestServiceStatus == Status.Stopped && !appOpenRefreshInProgress) {
+                appOpenRefreshInProgress = true
                 commandScope.launch {
-                    runCatching {
+                    try {
+                        Log.i("ART-BOOT", "Refreshing server pool before Connect")
                         ArtAutoProfileManager.refreshOnAppOpen(context)
-                    }.onFailure {
-                        Log.w("ART-BOOT", "Foreground server refresh failed: ${it.message}", it)
+                    } catch (error: Exception) {
+                        Log.w("ART-BOOT", "Foreground server refresh failed: ${error.message}", error)
+                    } finally {
+                        appOpenRefreshInProgress = false
                     }
                 }
             }
@@ -214,7 +220,8 @@ internal fun ArtHomeScreen(
         }
     }
 
-    val preparing = serviceStatus == Status.Stopped && !canConnect && !preparationTimedOut
+    val preparing = appOpenRefreshInProgress ||
+        (serviceStatus == Status.Stopped && !canConnect && !preparationTimedOut)
     val starting = serviceStatus == Status.Starting
     val stopping = serviceStatus == Status.Stopping
     val running = serviceStatus == Status.Started
@@ -223,10 +230,13 @@ internal fun ArtHomeScreen(
     val searching = running && !connected
     val searchRetryAvailable = running && tunnelRetryAvailable
     val busy = preparing || starting || stopping || (searching && !searchRetryAvailable)
-    val buttonEnabled = (serviceStatus == Status.Stopped && canConnect) ||
-        (serviceStatus == Status.Stopped && preparationTimedOut) || running
+    val buttonEnabled = !appOpenRefreshInProgress && (
+        (serviceStatus == Status.Stopped && canConnect) ||
+            (serviceStatus == Status.Stopped && preparationTimedOut) || running
+    )
 
     val statusText = when {
+        appOpenRefreshInProgress -> "Обновляем список серверов"
         preparationTimedOut -> "Не удалось подготовить серверы"
         preparing -> "Подготавливаем серверы"
         starting -> "Запускаем VPN"
@@ -238,6 +248,7 @@ internal fun ArtHomeScreen(
         else -> "Готово к подключению"
     }
     val actionText = when {
+        appOpenRefreshInProgress -> "ОБНОВЛЕНИЕ СПИСКА"
         preparationTimedOut || searchRetryAvailable -> "ПОВТОРИТЬ ПОИСК"
         preparing -> "ПОДГОТОВКА"
         starting -> "ПОДКЛЮЧЕНИЕ"
@@ -516,15 +527,15 @@ private suspend fun verifyArtTunnel(): Boolean {
         "https://www.gstatic.com/generate_204",
         "https://cp.cloudflare.com/generate_204",
     )
-    return withTimeoutOrNull(6_000L) {
+    return withTimeoutOrNull(9_000L) {
         coroutineScope {
             endpoints.map { endpoint ->
                 async(Dispatchers.IO) {
                     var connection: HttpURLConnection? = null
                     try {
                         connection = URL(endpoint).openConnection() as HttpURLConnection
-                        connection.connectTimeout = 3_500
-                        connection.readTimeout = 3_500
+                        connection.connectTimeout = 5_000
+                        connection.readTimeout = 5_000
                         connection.requestMethod = "GET"
                         connection.instanceFollowRedirects = false
                         connection.useCaches = false
@@ -548,6 +559,8 @@ private suspend fun verifyArtTunnel(): Boolean {
 private class ArtServerMonitor(scope: CoroutineScope) : CommandClient.Handler {
     private val _selectedTag = MutableStateFlow<String?>(null)
     val selectedTag: StateFlow<String?> = _selectedTag.asStateFlow()
+    private val _groupRevision = MutableStateFlow(0)
+    val groupRevision: StateFlow<Int> = _groupRevision.asStateFlow()
 
     private val client = CommandClient(
         scope,
@@ -560,11 +573,13 @@ private class ArtServerMonitor(scope: CoroutineScope) : CommandClient.Handler {
     fun disconnect() {
         client.disconnect()
         _selectedTag.value = null
+        _groupRevision.value += 1
     }
 
     override fun onDisconnected() {
         Log.w("ART-VPN", "Command client disconnected from sing-box group monitor")
         _selectedTag.value = null
+        _groupRevision.value += 1
     }
 
     override fun updateGroups(newGroups: MutableList<OutboundGroup>) {
@@ -576,5 +591,8 @@ private class ArtServerMonitor(scope: CoroutineScope) : CommandClient.Handler {
             Log.i("ART-VPN", "Live urltest selection changed: ${nextTag ?: "none"}")
             _selectedTag.value = nextTag
         }
+        // SharedPreferences can be refreshed while the live tag stays the same.
+        // Force recomposition so the tag-to-name map is resolved again.
+        _groupRevision.value += 1
     }
 }
