@@ -133,17 +133,6 @@ internal fun ArtHomeScreen(
     var waitingForInstallPermission by remember { mutableStateOf(false) }
     var installPermissionGranted by remember { mutableStateOf(ArtReleaseUpdater.canInstallPackages(context)) }
 
-    // Check on app start and while the dashboard stays open. WorkManager covers
-    // background checks when the app is not visible.
-    LaunchedEffect(context) {
-        while (true) {
-            runCatching { ArtReleaseUpdater.findAvailableUpdate(context) }
-                .onSuccess { if (it != null) availableUpdate = it }
-                .onFailure { Log.d("ART-UPDATE", "Foreground release check failed: ${it.message}") }
-            delay(30L * 60L * 1000L)
-        }
-    }
-
     LaunchedEffect(waitingForInstallPermission) {
         if (waitingForInstallPermission) {
             while (!ArtReleaseUpdater.canInstallPackages(context)) delay(700L)
