@@ -36,7 +36,9 @@ Deno.serve(async (request: Request) => {
 
   let body: Record<string, unknown>;
   try {
-    body = await request.json();
+    const raw = await request.text();
+    if (raw.length > 4096) return json({ error: "payload_too_large" }, 413);
+    body = JSON.parse(raw);
   } catch {
     return json({ error: "invalid_json" }, 400);
   }
@@ -107,9 +109,11 @@ Deno.serve(async (request: Request) => {
       last_success_at: oldServer?.last_success_at || null,
       last_failure_at: oldServer?.last_failure_at || null,
     };
-    if (eventType === "connected") {
+    if (eventType === "connected" || eventType === "heartbeat") {
       update.last_success_at = now;
-      update.success_count = Number(update.success_count) + 1;
+      if (eventType === "connected") {
+        update.success_count = Number(update.success_count) + 1;
+      }
     } else if (eventType === "tunnel_verification_failed") {
       update.last_failure_at = now;
       update.failure_count = Number(update.failure_count) + 1;
