@@ -1,7 +1,7 @@
 import { createClient } from "https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm";
 
 const $ = (id) => document.getElementById(id);
-const errorTypes = new Set(["connection_failed", "tunnel_verification_failed", "fatal_crash"]);
+const errorTypes = new Set(["connection_failed", "tunnel_verification_failed"]);
 const eventNames = {
   connection_failed: "Не удалось подключиться",
   tunnel_verification_failed: "Туннель не прошёл проверку",
@@ -200,6 +200,7 @@ async function start() {
     if (data.session) {
       showDashboard();
       await refresh();
+      if (!refreshTimer) refreshTimer = window.setInterval(() => refresh(), 30000);
     }
     db.auth.onAuthStateChange((_event, session) => {
       if (session) {
