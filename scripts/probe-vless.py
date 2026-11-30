@@ -15,6 +15,7 @@ from urllib.parse import unquote, urlsplit
 from urllib.request import Request, urlopen
 
 MAX_NODES = 96
+REACHABLE_NODE_WEIGHT = 2
 PORT = 10808
 PROBE_URL = "https://www.gstatic.com/generate_204"
 PROBE_FALLBACK_URL = "https://cp.cloudflare.com/generate_204"
@@ -190,12 +191,29 @@ def main():
     print(f"Pool: {len(merged)} entries, {len(candidates)} unique supported configurations")
     ok = []
     with concurrent.futures.ThreadPoolExecutor(max_workers=32) as pool:
+        # Probe the entire candidate pool so the test mirrors Android's
+        # full prefilter, rather than stopping after the first 96 open ports.
         for start in range(0,len(candidates),64):
             batch = candidates[start:start+64]
             ok.extend(x for x, good in zip(batch,pool.map(reachable,batch)) if good)
-            if len(ok) >= MAX_NODES:
-                break
-    nodes = [compile_node(x) for x in ok[:MAX_NODES]]
+    reachable_set = set(ok)
+    fallback = [x for x in candidates if x not in reachable_set]
+    selected = []
+    reachable_index = 0
+    fallback_index = 0
+    while len(selected) < MAX_NODES and (reachable_index < len(ok) or fallback_index < len(fallback)):
+        for _ in range(REACHABLE_NODE_WEIGHT):
+            if len(selected) < MAX_NODES and reachable_index < len(ok):
+                selected.append(ok[reachable_index])
+                reachable_index += 1
+        if len(selected) < MAX_NODES and fallback_index < len(fallback):
+            selected.append(fallback[fallback_index])
+            fallback_index += 1
+    print(
+        f"TCP prefilter: {len(ok)}/{len(candidates)} reachable; "
+        f"selected={len(selected)} ({min(len(ok), 64)} reachable-first slots + fallback mix)"
+    )
+    nodes = [compile_node(x) for x in selected[:MAX_NODES]]
     nodes = [x for x in nodes if x]
     if not nodes:
         print("FAIL: no server passed the TCP pre-filter")
