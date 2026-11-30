@@ -65,6 +65,7 @@ require("Schedule automatic server-list refresh hourly" in build_script,
         "Server-list refresh documentation does not match the one-hour schedule")
 
 # Telemetry: only consented, allow-listed, pseudonymous diagnostics are shipped.
+test_script = (ROOT / "scripts/test-android-vpn.py").read_text(encoding="utf-8")
 telemetry = (ROOT / "upstream-overlay/ArtTelemetry.kt").read_text(encoding="utf-8")
 require("ART_TELEMETRY_ENDPOINT" in build_script and "ART_SUPABASE_ANON_KEY" in build_script,
         "Build script does not inject the telemetry endpoint and public key")
