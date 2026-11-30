@@ -42,10 +42,10 @@ object ArtAutoProfileManager {
     private const val KEY_UPDATED = "updated_at"
     private const val KEY_PROFILE_REVISION = "profile_revision"
     private const val KEY_SERVER_LABELS = "server_labels"
-    private const val PROFILE_REVISION = 17
+    private const val PROFILE_REVISION = 18
     private const val REFRESH_INTERVAL = 60L * 60 * 1000
     private const val MAX_BODY = 4 * 1024 * 1024
-    private const val MAX_NODES = 192
+    private const val MAX_NODES = 96
     private val uuidPattern = Regex("(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
     private val refreshLock = Mutex()
     private val supportedFingerprints = setOf(
@@ -75,14 +75,28 @@ object ArtAutoProfileManager {
             "https://codeberg.org/zieng2/wl/raw/branch/main/vless_universal.txt",
             "https://gitlab.com/zieng2/wl/raw/main/vless_universal.txt"
         ),
+        // Additional maintained RU-focused pool; interleaving keeps it from
+        // monopolizing the first candidates when public sources change.
         listOf(
-            "https://raw.githubusercontent.com/igareck/vpn-configs-for-russia/main/Vless-Reality-White-Lists-Rus-Mobile.txt",
+            "https://raw.githubusercontent.com/kort0881/vpn-vless-configs-russia/main/data/githubmirror/ru-sni/vless.txt",
+            "https://raw.githack.com/kort0881/vpn-vless-configs-russia/main/data/githubmirror/ru-sni/vless.txt"
+        ),
+        listOf(
+            "https://translate.yandex.ru/translate?url=https://bitbucket.org/igareck/vpn-configs-for-russia/raw/main/Vless-Reality-White-Lists-Rus-Mobile.txt&lang=de-de",
             "https://gitlab.com/igareck/vpn-configs-for-russia/-/raw/main/Vless-Reality-White-Lists-Rus-Mobile.txt",
+            "https://raw.githubusercontent.com/igareck/vpn-configs-for-russia/main/Vless-Reality-White-Lists-Rus-Mobile.txt",
+            "https://codeberg.org/igareck/vpn-configs-for-russia/raw/branch/main/Vless-Reality-White-Lists-Rus-Mobile.txt",
+            "https://gitea.com/igareck/vpn-configs-for-russia/raw/branch/main/Vless-Reality-White-Lists-Rus-Mobile.txt",
+            "https://bitbucket.org/igareck/vpn-configs-for-russia/raw/main/Vless-Reality-White-Lists-Rus-Mobile.txt",
             "https://raw.githack.com/igareck/vpn-configs-for-russia/main/Vless-Reality-White-Lists-Rus-Mobile.txt"
         ),
         listOf(
-            "https://raw.githubusercontent.com/igareck/vpn-configs-for-russia/main/WHITE-CIDR-RU-all.txt",
+            "https://translate.yandex.ru/translate?url=https://bitbucket.org/igareck/vpn-configs-for-russia/raw/main/WHITE-CIDR-RU-all.txt&lang=de-de",
             "https://gitlab.com/igareck/vpn-configs-for-russia/-/raw/main/WHITE-CIDR-RU-all.txt",
+            "https://raw.githubusercontent.com/igareck/vpn-configs-for-russia/main/WHITE-CIDR-RU-all.txt",
+            "https://codeberg.org/igareck/vpn-configs-for-russia/raw/branch/main/WHITE-CIDR-RU-all.txt",
+            "https://gitea.com/igareck/vpn-configs-for-russia/raw/branch/main/WHITE-CIDR-RU-all.txt",
+            "https://bitbucket.org/igareck/vpn-configs-for-russia/raw/main/WHITE-CIDR-RU-all.txt",
             "https://raw.githack.com/igareck/vpn-configs-for-russia/main/WHITE-CIDR-RU-all.txt"
         )
     )
@@ -183,8 +197,14 @@ object ArtAutoProfileManager {
         // with the first 192 dead entries from public feeds.
         val tcpReachableLinks = prefilterTcpReachable(uniqueLinks, physicalNetwork)
         Log.i(TAG, "TCP reachability prefilter: ${tcpReachableLinks.size}/${uniqueLinks.size} candidates reachable")
+        // Reachability probes are only a prefilter: some carriers and DNS
+        // resolvers can report false negatives. Keep untested supported nodes
+        // as native-urltest fallbacks instead of silently retaining a stale pool.
+        val selectedLinks = (tcpReachableLinks + uniqueLinks.filterNot { it in tcpReachableLinks })
+            .distinct()
+            .take(MAX_NODES)
         val serverLabels = JSONObject()
-        val outbounds = tcpReachableLinks.take(MAX_NODES).mapNotNull { link ->
+        val outbounds = selectedLinks.mapNotNull { link ->
             compileVless(link)?.also { outbound ->
                 serverLabels.put(outbound.getString("tag"), displayNameForLink(link))
             }
@@ -384,7 +404,7 @@ object ArtAutoProfileManager {
         network: Network
     ): List<String> {
         val reachable = mutableListOf<String>()
-        links.chunked(32).forEachIndexed { batchIndex, batch ->
+        links.chunked(48).forEachIndexed { batchIndex, batch ->
             val results = coroutineScope {
                 batch.map { link ->
                     async(Dispatchers.IO) { isTcpReachable(link, network) }
@@ -410,7 +430,7 @@ object ArtAutoProfileManager {
         addresses.any { address ->
             runCatching {
                 network.socketFactory.createSocket().use { socket ->
-                    socket.connect(InetSocketAddress(address, port), 2800)
+                    socket.connect(InetSocketAddress(address, port), 1500)
                 }
                 true
             }.getOrDefault(false)
