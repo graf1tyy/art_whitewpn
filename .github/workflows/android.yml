@@ -6,7 +6,6 @@ on:
     paths-ignore:
       - "README.md"
       - "assets/**"
-      - ".github/**"
   pull_request:
     branches: [main]
   workflow_dispatch:
@@ -15,11 +14,11 @@ permissions:
   actions: write
   contents: write
 
-# Do not let a stuck emulator/native build block every later repair attempt.
+# Keep one mainline build active. New commits supersede older builds,
+# without a self-cancelling shell cleanup step.
 concurrency:
-  # Isolate this diagnostic build from stale Actions jobs that stopped reporting progress.
-  group: art-vpn-repair-build-${{ github.run_id }}
-  cancel-in-progress: false
+  group: art-vpn-build-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build:
@@ -30,27 +29,6 @@ jobs:
         uses: actions/checkout@v4
         with:
           path: art
-
-      # Old hosted runners can lose contact while remaining "in_progress".
-      # A fresh mainline release run cancels only earlier runs of this workflow
-      # on main, freeing Actions capacity before the expensive native build.
-      - name: Cancel stale ART VPN mainline builds
-        if: github.ref == 'refs/heads/main'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          mapfile -t stale_runs < <(
-            gh run list --repo "$GITHUB_REPOSITORY" --workflow android.yml \
-              --status in_progress --limit 20 --json databaseId,headBranch \
-              --jq '.[] | select(.headBranch == "main") | .databaseId'
-          )
-          for run_id in "${stale_runs[@]}"; do
-            [[ -z "$run_id" || "$run_id" == "$GITHUB_RUN_ID" ]] && continue
-            echo "Canceling stale ART VPN mainline run $run_id"
-            gh run cancel "$run_id" --repo "$GITHUB_REPOSITORY" || true
-          done
 
       - name: Set up Go 1.25.5 for patched sing-box core
         uses: actions/setup-go@v6
