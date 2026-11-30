@@ -168,7 +168,7 @@ if "ArtAutoProfileManager.installOrRefresh" not in a:
     a = a.replace(needle, replacement, 1)
 application.write_text(a)
 
-# Schedule automatic server-list refresh every six hours, with the first import
+# Schedule automatic server-list refresh hourly, with the first import
 # already performed by Application on first start.
 if "ArtAutoProfileWorker" not in a:
     raise SystemExit("ART profile bootstrap was not injected")

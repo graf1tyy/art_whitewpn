@@ -21,7 +21,21 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  preflight:
+    name: Static preflight — validate ART before building
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout ART project and overlays
+        uses: actions/checkout@v4
+        with:
+          path: art
+
+      - name: Validate source, update flow, VPN refresh and release gates
+        run: python3 art/scripts/preflight-art.py
+
   build:
+    needs: preflight
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
