@@ -131,7 +131,7 @@ Deno.serve(async (request: Request) => {
       if (eventType === "connected") {
         update.success_count = Number(update.success_count) + 1;
       }
-    } else if (eventType === "tunnel_verification_failed") {
+    } else if (eventType === "tunnel_verification_failed" || eventType === "connection_failed") {
       update.last_failure_at = now;
       update.failure_count = Number(update.failure_count) + 1;
     }
