@@ -47,7 +47,7 @@ object ArtAutoProfileManager {
     private const val KEY_LAST_APP_OPEN_ATTEMPT = "last_app_open_attempt"
     private const val APP_OPEN_REFRESH_INTERVAL_MS = 10L * 60 * 1000
     private const val REACHABLE_NODE_WEIGHT = 2
-    private const val PROFILE_REVISION = 19
+    private const val PROFILE_REVISION = 20
     private const val REFRESH_INTERVAL = 60L * 60 * 1000
     private const val MAX_BODY = 4 * 1024 * 1024
     private const val MAX_NODES = 96
@@ -299,9 +299,9 @@ object ArtAutoProfileManager {
                 .put("tag", "art-auto")
                 .put("outbounds", nodeTags)
                 .put("url", "https://www.gstatic.com/generate_204")
-                .put("interval", "30s")
-                .put("tolerance", 60)
-                .put("interrupt_exist_connections", true)
+                .put("interval", "60s")
+                .put("tolerance", 150)
+                .put("interrupt_exist_connections", false)
         )
         allOutbounds.put(JSONObject().put("type", "direct").put("tag", "direct"))
 
