@@ -254,7 +254,7 @@ object ArtAutoProfileManager {
                 serverLabels.put(outbound.getString("tag"), displayNameForLink(link))
             }
         }
-        Log.i(TAG, "Server pool prepared: links=${links.size}, uniqueSupported=${uniqueLinks.size}, tcpReachable=${tcpReachableLinks.size}, candidates=${outbounds.size}")
+        Log.i(TAG, "Server pool prepared: links=${links.size}, uniqueSupported=${uniqueLinks.size}, candidates=${outbounds.size}")
         if (outbounds.isEmpty()) {
             if (existing != null) {
                 // A temporary carrier outage or feed change must not destroy the

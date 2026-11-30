@@ -81,6 +81,8 @@ require("require(signaturesMatch(installed, archive))" in updater,
 # Startup speed: no serial TCP sweep of every feed server; native URLTest remains authoritative.
 require("prefilterTcpReachable" not in manager and "isTcpReachable" not in manager,
         "Serial TCP prefilter still delays the initial server pool")
+require("tcpReachableLinks" not in manager,
+        "A stale diagnostic reference to the removed TCP prefilter remains")
 require("val selectedLinks = rotatedLinks.take(MAX_NODES)" in manager,
         "Fast rotating candidate selection is missing")
 require('put("strategy", "prefer_ipv4")' in manager,
