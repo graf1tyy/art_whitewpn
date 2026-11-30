@@ -206,6 +206,36 @@ def main() -> int:
     )
     print(f"PASS: ART home screen displays the live selected server: {server_label}")
 
+    # The previous smoke test stopped as soon as the UI briefly showed
+    # Connected. Keep the tunnel under observation across multiple URLTest
+    # intervals so short-lived false positives and service restarts fail CI.
+    stability_seconds = 60
+    stable_server_labels: set[str] = set()
+    for elapsed in range(0, stability_seconds, 2):
+        root = ui_tree()
+        if root is None or not contains_text(root, STATUS_TEXT):
+            last_ui = ET.tostring(root, encoding="unicode") if root is not None else "unavailable"
+            raise RuntimeError(
+                f"VPN lost verified HTTPS during {stability_seconds}s stability check at {elapsed}s; UI={last_ui}"
+            )
+        if not contains_text(root, "Сервер:") or contains_text(root, "Определяем сервер…"):
+            last_ui = ET.tostring(root, encoding="unicode")
+            raise RuntimeError(
+                f"Live server label disappeared during stability check at {elapsed}s; UI={last_ui}"
+            )
+        label = next(
+            (
+                node.attrib.get("text", "")
+                for node in root.iter()
+                if "Сервер:" in node.attrib.get("text", "")
+            ),
+            "unknown",
+        )
+        stable_server_labels.add(label)
+        if elapsed % 10 == 0:
+            print(f"VPN stability {elapsed}/{stability_seconds}s: {label}", flush=True)
+        time.sleep(2)
+
     connectivity = adb("shell", "dumpsys", "connectivity", timeout=30, check=False)
     # Android assigns the VpnService interface dynamically (tun0, tun1, ...).
     # Read its actual name from Permission Monitor, then require both UID
@@ -235,10 +265,16 @@ def main() -> int:
 
     capture_process.terminate()
     capture_process.wait(timeout=10)
+    capture_file.flush()
     capture_file.close()
+    diagnostic_path = Path(__file__).resolve().parents[1] / "art-android-logcat.txt"
+    diagnostic_path.write_text(capture_path.read_text(encoding="utf-8"), encoding="utf-8")
     print("PASS: ART VPN installed and launched on Android API 35")
     print(f"PASS: Android VPNService active interface {tun_interface}, UID filtering and policy route are active")
     print("PASS: ART's in-process HTTPS verifier received HTTP 204 through the tunnel")
+    print(f"PASS: VPN stayed connected with a live server label for {stability_seconds}s")
+    print(f"PASS: selected server labels observed during stability check: {sorted(stable_server_labels)}")
+    print(f"Saved Android diagnostics: {diagnostic_path}")
     print("PASS: connection requires both app-level HTTPS and Android VPN evidence")
     return 0
 
