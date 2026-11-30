@@ -6,6 +6,11 @@ on:
     paths-ignore:
       - "README.md"
       - "assets/**"
+      - "admin/**"
+      - "api/**"
+      - "supabase/**"
+      - "vercel.json"
+      - "ADMIN_SETUP.md"
   pull_request:
     branches: [main]
   workflow_dispatch:
@@ -156,6 +161,8 @@ jobs:
 
       - name: Build the official Android client with ART overlay
         env:
+          ART_TELEMETRY_ENDPOINT: ${{ secrets.ART_TELEMETRY_ENDPOINT }}
+          ART_SUPABASE_ANON_KEY: ${{ secrets.ART_SUPABASE_ANON_KEY }}
           ART_SIGNING_STORE_PASSWORD: ${{ github.event_name == 'pull_request' && 'android' || secrets.ART_SIGNING_STORE_PASSWORD }}
           ART_SIGNING_KEY_PASSWORD: ${{ github.event_name == 'pull_request' && 'android' || secrets.ART_SIGNING_KEY_PASSWORD }}
         run: bash art/scripts/build-official-art.sh "$GITHUB_WORKSPACE/upstream"

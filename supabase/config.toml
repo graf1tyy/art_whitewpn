@@ -1,0 +1,4 @@
+project_id = "art-vpn-telemetry"
+
+[functions.art-telemetry]
+verify_jwt = false

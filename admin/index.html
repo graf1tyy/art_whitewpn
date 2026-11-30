@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>ART VPN — Панель управления</title>
+  <link rel="stylesheet" href="style.css">
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+  <div class="ambient ambient-a"></div><div class="ambient ambient-b"></div>
+  <main id="login-shell" class="auth-shell">
+    <section class="auth-card">
+      <div class="brand-mark">A</div>
+      <p class="eyebrow">ART VPN / CONTROL</p>
+      <h1>Панель управления</h1>
+      <p class="muted">Статистика подключений, состояние серверов и технические ошибки.</p>
+      <form id="login-form">
+        <label for="email">Электронная почта</label>
+        <input id="email" type="email" autocomplete="username" required placeholder="admin@example.com">
+        <label for="password">Пароль</label>
+        <input id="password" type="password" autocomplete="current-password" required placeholder="Пароль администратора">
+        <button class="primary-button" type="submit">Войти в панель</button>
+        <p id="login-error" class="form-error" aria-live="polite"></p>
+      </form>
+      <p class="tiny-note">Доступ только для добавленных администраторов.</p>
+    </section>
+  </main>
+
+  <main id="dashboard-shell" class="dashboard hidden">
+    <header class="topbar">
+      <div class="brand-lockup">
+        <div class="brand-mark small">A</div>
+        <div><strong>ART VPN</strong><span>CONTROL CENTER</span></div>
+      </div>
+      <div class="top-actions">
+        <span id="last-updated" class="muted small-text">Ожидание данных</span>
+        <button id="refresh-button" class="ghost-button" type="button" aria-label="Обновить данные">↻ <span>Обновить</span></button>
+        <button id="logout-button" class="ghost-button" type="button">Выйти</button>
+      </div>
+    </header>
+
+    <section class="page-heading">
+      <div>
+        <p class="eyebrow">ОБЗОР СИСТЕМЫ</p>
+        <h1>Панель управления</h1>
+        <p class="muted">Сводка работы ART VPN в реальном времени.</p>
+      </div>
+      <div class="live-pill"><i></i><span>АВТООБНОВЛЕНИЕ · 30 СЕК</span></div>
+    </section>
+
+    <section class="metrics">
+      <article class="metric-card"><div class="metric-top"><span>Сейчас онлайн</span><span class="metric-icon green">●</span></div><strong id="online-count">—</strong><small>активность за последние 3 минуты</small></article>
+      <article class="metric-card"><div class="metric-top"><span>Пользователи за сутки</span><span class="metric-icon">◷</span></div><strong id="daily-count">—</strong><small>уникальные установки</small></article>
+      <article class="metric-card"><div class="metric-top"><span>За 7 дней</span><span class="metric-icon">▤</span></div><strong id="weekly-count">—</strong><small>уникальные установки</small></article>
+      <article class="metric-card"><div class="metric-top"><span>Ошибки за сутки</span><span class="metric-icon red">!</span></div><strong id="error-count">—</strong><small>сбои подключения и туннеля</small></article>
+    </section>
+
+    <section class="main-grid">
+      <article class="panel activity-panel">
+        <div class="panel-heading"><div><p class="eyebrow">АКТИВНОСТЬ</p><h2>Ошибки за последние 24 часа</h2></div><span class="subtle-tag">ПО ЧАСАМ</span></div>
+        <div id="activity-chart" class="chart" role="img" aria-label="График ошибок по часам"></div>
+        <div class="chart-legend"><span><i class="legend-dot"></i> Количество событий</span><span>24 часа</span></div>
+      </article>
+      <article class="panel servers-panel">
+        <div class="panel-heading"><div><p class="eyebrow">ИНФРАСТРУКТУРА</p><h2>Серверы</h2></div><span id="server-total" class="subtle-tag">0</span></div>
+        <div id="server-list" class="server-list"><p class="empty-state">Пока нет данных о серверах.</p></div>
+      </article>
+    </section>
+
+    <section class="panel errors-panel">
+      <div class="panel-heading"><div><p class="eyebrow">ДИАГНОСТИКА</p><h2>Последние ошибки</h2></div><span class="subtle-tag">ПОСЛЕДНИЕ 30</span></div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Событие</th><th>Код</th><th>Установка</th><th>Версия</th><th>Время</th></tr></thead>
+          <tbody id="errors-table"><tr><td colspan="5" class="empty-state">Ошибок пока нет.</td></tr></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="panel devices-panel">
+      <div class="panel-heading"><div><p class="eyebrow">КЛИЕНТЫ</p><h2>Последние установки</h2></div><span id="device-total" class="subtle-tag">0</span></div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Состояние</th><th>Установка</th><th>Версия ART</th><th>Последняя активность</th><th>Сервер</th></tr></thead>
+          <tbody id="devices-table"><tr><td colspan="5" class="empty-state">Пользователей пока нет.</td></tr></tbody>
+        </table>
+      </div>
+    </section>
+    <footer class="footer"><span>ART VPN · PRIVATE ADMIN</span><span>Собираются только обезличенные технические события по согласию пользователя.</span></footer>
+    <div id="dashboard-error" class="toast hidden" role="status"></div>
+  </main>
+</body>
+</html>

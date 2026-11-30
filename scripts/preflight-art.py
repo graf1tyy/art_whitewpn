@@ -64,6 +64,32 @@ require("REFRESH_INTERVAL = 60L * 60 * 1000" in manager,
 require("Schedule automatic server-list refresh hourly" in build_script,
         "Server-list refresh documentation does not match the one-hour schedule")
 
+# Telemetry: only consented, allow-listed, pseudonymous diagnostics are shipped.
+telemetry = (ROOT / "upstream-overlay/ArtTelemetry.kt").read_text(encoding="utf-8")
+require("ART_TELEMETRY_ENDPOINT" in build_script and "ART_SUPABASE_ANON_KEY" in build_script,
+        "Build script does not inject the telemetry endpoint and public key")
+require('(dest / "ArtTelemetry.kt").write_bytes' in build_script,
+        "Telemetry helper is not packaged into the official Android client")
+require("ART_TELEMETRY_ENDPOINT" in workflow and "ART_SUPABASE_ANON_KEY" in workflow,
+        "Android workflow does not pass optional telemetry settings")
+require("fun report(" in telemetry and "getConsent(" in telemetry and "setConsent(" in telemetry,
+        "Telemetry helper is missing consent gating or event reporting")
+require("android_id" not in telemetry.lower() and "build.model" not in telemetry.lower(),
+        "Telemetry must not collect persistent hardware identifiers or device model")
+require("ArtTelemetry.report" in home and "Диагностика" in home,
+        "Home screen does not expose optional diagnostics consent/settings")
+require((ROOT / "admin/index.html").is_file() and (ROOT / "admin/app.js").is_file(),
+        "Admin dashboard frontend is missing")
+require((ROOT / "supabase/functions/art-telemetry/index.ts").is_file(),
+        "Telemetry ingestion function is missing")
+require((ROOT / "supabase/migrations/202611300001_art_telemetry.sql").is_file(),
+        "Telemetry database migration is missing")
+sql = (ROOT / "supabase/migrations/202611300001_art_telemetry.sql").read_text(encoding="utf-8")
+require("is_art_admin" in sql and "enable row level security" in sql.lower(),
+        "Admin-only row-level security is missing")
+require("Не отправлять" in test_script and "Анонимная диагностика ART VPN" in test_script,
+        "Android emulator test does not explicitly decline telemetry consent")
+
 # Update download must remain constrained to official HTTPS releases and verified APKs.
 require('RELEASES_API = "https://api.github.com/repos/graf1tyy/art_whitewpn/releases' in updater,
         "Release lookup endpoint changed unexpectedly")
@@ -116,13 +142,13 @@ for shell_script in (ROOT / "scripts/build-official-art.sh", ROOT / "scripts/bui
 for python_script in sorted((ROOT / "scripts").glob("*.py")):
     py_compile.compile(str(python_script), cfile=f"/tmp/{python_script.stem}.pyc", doraise=True)
 
-print("PASS: ART manual update button and Compose imports")
+print("PASS: ART manual update button, Compose imports and opt-in telemetry controls")
 print("PASS: startup pool skips the serial TCP sweep and uses native VLESS/TLS/HTTPS validation")
 print("PASS: IPv4-preferred DNS and bounded first-success tunnel verifier")
 print("PASS: Android emulator enforces profile and verified-connection latency limits")
 print("PASS: periodic APK update worker removed and prior scheduled APK check cancelled")
 print("PASS: hourly server-list refresh remains enabled")
-print("PASS: HTTPS, SHA-256 and APK-signature checks are present")
+print("PASS: HTTPS, SHA-256, APK-signature checks and consent-gated telemetry source are present")
 print("PASS: native regression tests, release signer and Android tunnel gates are ordered")
 print("PASS: shell and Python scripts compile")
 print("PRE-FLIGHT PASSED — safe to begin the Android build.")

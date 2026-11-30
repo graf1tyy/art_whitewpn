@@ -28,11 +28,19 @@ assert text.count(old) == 1, "Upstream applicationId layout changed"
 text = text.replace(old, 'applicationId = "com.artvpn.app"', 1)
 version_code_marker = 'versionCode = getVersionProps("VERSION_CODE").toInt()'
 assert text.count(version_code_marker) == 1, "Unexpected upstream versionCode location"
-text = text.replace(
-    version_code_marker,
-    version_code_marker + '\n        buildConfigField("int", "ART_RELEASE_NUMBER", System.getenv("GITHUB_RUN_NUMBER") ?: "235")',
-    1,
+telemetry_endpoint = os.environ.get("ART_TELEMETRY_ENDPOINT", "")
+telemetry_anon_key = os.environ.get("ART_SUPABASE_ANON_KEY", "")
+
+def gradle_string_literal(value: str) -> str:
+    escaped = value.replace("\\", "\\\\").replace('"', '\\"')
+    return '"' + escaped + '"'
+
+build_config_fields = (
+    '\n        buildConfigField("int", "ART_RELEASE_NUMBER", System.getenv("GITHUB_RUN_NUMBER") ?: "235")'
+    '\n        buildConfigField("String", "ART_TELEMETRY_ENDPOINT", ' + gradle_string_literal(telemetry_endpoint) + ')'
+    '\n        buildConfigField("String", "ART_SUPABASE_ANON_KEY", ' + gradle_string_literal(telemetry_anon_key) + ')'
 )
+text = text.replace(version_code_marker, version_code_marker + build_config_fields, 1)
 
 # Give ART a deterministic signing identity. Release credentials are injected
 # by the GitHub Actions environment; PRs use a disposable validation keystore.
@@ -110,6 +118,7 @@ dest.mkdir(parents=True, exist_ok=True)
 (dest / "ArtAutoProfileManager.kt").write_bytes((art / "upstream-overlay/ArtAutoProfileManager.kt").read_bytes())
 (dest / "ArtAutoProfileWorker.kt").write_bytes((art / "upstream-overlay/ArtAutoProfileWorker.kt").read_bytes())
 (dest / "ArtReleaseUpdater.kt").write_bytes((art / "upstream-overlay/ArtReleaseUpdater.kt").read_bytes())
+(dest / "ArtTelemetry.kt").write_bytes((art / "upstream-overlay/ArtTelemetry.kt").read_bytes())
 
 application = up / "app/src/main/java/io/nekohasekai/sfa/Application.kt"
 a = application.read_text()

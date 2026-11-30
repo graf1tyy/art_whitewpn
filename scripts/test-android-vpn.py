@@ -119,7 +119,7 @@ def main() -> int:
     capture_path = Path("/tmp/art-vpn-android-logcat.txt")
     capture_file = capture_path.open("w", encoding="utf-8")
     capture_process = subprocess.Popen(
-        ["adb", "logcat", "-v", "time", "-s", "ART-BOOT:V", "ART-AUTO:V", "ART-VPN:V", "Application:V", "BoxService:V", "VPNService:V", "sing-box:V", "AndroidRuntime:E"],
+        ["adb", "logcat", "-v", "time", "-s", "ART-BOOT:V", "ART-AUTO:V", "ART-VPN:V", "Application:V", "BoxService:V", "VPNService:V", "sing-box:V", "ART-TELEMETRY:V", "AndroidRuntime:E"],
         text=True,
         stdout=capture_file,
         stderr=subprocess.DEVNULL,
@@ -129,6 +129,21 @@ def main() -> int:
     adb("shell", "am", "force-stop", PACKAGE)
     app_started_at = time.monotonic()
     adb("shell", "am", "start", "-n", ACTIVITY, timeout=30)
+
+    # Analytics is strictly opt-in; decline the prompt in CI so the test never
+    # transmits diagnostics from the emulator.
+    consent_deadline = time.monotonic() + 20
+    while time.monotonic() < consent_deadline:
+        consent_root = ui_tree()
+        if consent_root is not None and contains_text(consent_root, "Анонимная диагностика ART VPN"):
+            if not tap_node(consent_root, lambda a: a.get("text") == "Не отправлять" and a.get("clickable") == "true"):
+                raise RuntimeError("Telemetry consent prompt appeared but could not be declined in CI")
+            print("PASS: optional telemetry consent can be declined; CI sends no diagnostics", flush=True)
+            time.sleep(1)
+            break
+        if consent_root is not None and contains_text(consent_root, "Connect VPN"):
+            break
+        time.sleep(1)
 
     def has_action(root: ET.Element, description: str) -> bool:
         # Compose can expose the accessible label on a child node while the

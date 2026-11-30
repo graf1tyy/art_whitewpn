@@ -66,6 +66,7 @@ import io.nekohasekai.libbox.OutboundGroup
 import io.nekohasekai.sfa.artvpn.ArtAutoProfileManager
 import io.nekohasekai.sfa.artvpn.ArtReleaseInfo
 import io.nekohasekai.sfa.artvpn.ArtReleaseUpdater
+import io.nekohasekai.sfa.artvpn.ArtTelemetry
 import io.nekohasekai.sfa.utils.CommandClient
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -94,6 +95,11 @@ internal fun ArtHomeScreen(
     }
     val latestSelectedServerTag by rememberUpdatedState(selectedServerTag)
     val latestSelectedServer by rememberUpdatedState(selectedServer)
+    var telemetryConsent by remember(context) { mutableStateOf(ArtTelemetry.getConsent(context)) }
+    var showTelemetryPrompt by remember(telemetryConsent) { mutableStateOf(telemetryConsent == null) }
+    var showTelemetrySettings by remember { mutableStateOf(false) }
+    var telemetryAttemptStarted by remember { mutableStateOf(false) }
+    var telemetrySessionStarted by remember { mutableStateOf(false) }
 
     // Refresh a stale pool when the app returns to the foreground, but never
     // reload a live VPN profile merely because the user opened the dashboard.
@@ -172,6 +178,7 @@ internal fun ArtHomeScreen(
             var failedSince = SystemClock.elapsedRealtime()
             var lastRecoveryAt = 0L
             var lastDiagnosticAt = 0L
+            var telemetryTimeoutReported = false
             while (true) {
                 val httpsVerified = verifyArtTunnel()
                 tunnelVerified = httpsVerified
@@ -180,6 +187,7 @@ internal fun ArtHomeScreen(
                 val ready = httpsVerified
                 val now = SystemClock.elapsedRealtime()
                 if (ready) {
+                    telemetryTimeoutReported = false
                     failedSince = now
                     lastRecoveryAt = 0L
                     lastDiagnosticAt = 0L
@@ -194,6 +202,10 @@ internal fun ArtHomeScreen(
                                 "serverLabelPresent=${!latestSelectedServer.isNullOrBlank()} elapsedMs=$unavailableFor"
                         )
                     }
+                    if (unavailableFor >= 35_000L && !telemetryTimeoutReported) {
+                        telemetryTimeoutReported = true
+                        ArtTelemetry.report(context, "tunnel_verification_failed", "https_timeout", latestSelectedServerTag)
+                    }
                     if (unavailableFor >= 35_000L &&
                         (lastRecoveryAt == 0L || now - lastRecoveryAt >= 90_000L)
                     ) {
@@ -207,6 +219,40 @@ internal fun ArtHomeScreen(
                 }
                 delay(if (ready) 12_000L else 1_500L)
             }
+        }
+    }
+
+    LaunchedEffect(telemetryConsent) {
+        if (telemetryConsent == true) {
+            ArtTelemetry.report(context, "app_open", "app_started")
+        }
+    }
+
+    LaunchedEffect(serviceStatus, tunnelVerified, selectedServerTag, telemetryConsent) {
+        if (telemetryConsent != true) return@LaunchedEffect
+        if (serviceStatus == Status.Starting && !telemetryAttemptStarted) {
+            telemetryAttemptStarted = true
+            ArtTelemetry.report(context, "connect_attempt", "connect_started")
+        }
+        if (serviceStatus == Status.Started && tunnelVerified) {
+            if (!telemetrySessionStarted) {
+                ArtTelemetry.report(context, "connected", "https_verified", selectedServerTag)
+                telemetrySessionStarted = true
+            } else {
+                ArtTelemetry.report(context, "heartbeat", "connected", selectedServerTag)
+            }
+            while (true) {
+                delay(60_000L)
+                ArtTelemetry.report(context, "heartbeat", "connected", selectedServerTag)
+            }
+        } else if (serviceStatus == Status.Stopped) {
+            if (telemetrySessionStarted) {
+                ArtTelemetry.report(context, "disconnected", "vpn_stopped", selectedServerTag)
+            } else if (telemetryAttemptStarted) {
+                ArtTelemetry.report(context, "connection_failed", "vpn_stopped_before_verified", selectedServerTag)
+            }
+            telemetrySessionStarted = false
+            telemetryAttemptStarted = false
         }
     }
 
@@ -402,6 +448,14 @@ internal fun ArtHomeScreen(
                 fontSize = 13.sp,
                 textAlign = TextAlign.Center,
             )
+            Spacer(Modifier.height(10.dp))
+            Text(
+                text = if (telemetryConsent == true) "Диагностика включена · настройки" else "Диагностика выключена · настройки",
+                modifier = Modifier.clickable { showTelemetrySettings = true },
+                color = Color(0xFF666666),
+                fontSize = 11.sp,
+                textAlign = TextAlign.Center,
+            )
         }
 
         // Small manual update check in the top-right corner.
@@ -456,6 +510,39 @@ internal fun ArtHomeScreen(
             }
         }
         }
+    }
+
+    if (showTelemetryPrompt || showTelemetrySettings) {
+        AlertDialog(
+            onDismissRequest = {
+                showTelemetryPrompt = false
+                showTelemetrySettings = false
+            },
+            title = { Text("Анонимная диагностика ART VPN") },
+            text = {
+                Text(
+                    "Можно отправлять обезличенные технические события: версию приложения, этап подключения, код ошибки и короткий отпечаток сервера. " +
+                        "IP-адреса, сайты, DNS-запросы, содержимое трафика, VLESS-ссылки и полные системные логи не собираются. " +
+                        "Решение можно изменить в любой момент здесь же."
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    ArtTelemetry.setConsent(context, true)
+                    telemetryConsent = true
+                    showTelemetryPrompt = false
+                    showTelemetrySettings = false
+                }) { Text("Разрешить отправку") }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    ArtTelemetry.setConsent(context, false)
+                    telemetryConsent = false
+                    showTelemetryPrompt = false
+                    showTelemetrySettings = false
+                }) { Text("Не отправлять") }
+            },
+        )
     }
 
     updateCheckMessage?.let { message ->
