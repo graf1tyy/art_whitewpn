@@ -1,7 +1,4 @@
 {
   "version": 2,
-  "outputDirectory": "admin",
-  "rewrites": [
-    { "source": "/api/config", "destination": "/api/config.js" }
-  ]
+  "outputDirectory": "admin"
 }
