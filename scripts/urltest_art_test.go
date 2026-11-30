@@ -40,8 +40,14 @@ func TestARTURLTestAcceptsOnlyHTTP204(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.Method != http.MethodHead {
-					t.Errorf("health check method = %s, want HEAD", r.Method)
+				if r.Method != http.MethodGet {
+					t.Errorf("health check method = %s, want GET", r.Method)
+				}
+				if got := r.Header.Get("Cache-Control"); got != "no-cache" {
+					t.Errorf("Cache-Control = %q, want no-cache", got)
+				}
+				if got := r.Header.Get("User-Agent"); got != "ART-VPN-Android/1.0" {
+					t.Errorf("User-Agent = %q, want ART-VPN-Android/1.0", got)
 				}
 				w.WriteHeader(test.status)
 			}))
