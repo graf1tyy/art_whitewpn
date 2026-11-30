@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="360" viewBox="0 0 960 360" role="img" aria-labelledby="title desc">
+<title id="title">ART VPN</title><desc id="desc">ART VPN dark blue shield and network mark</desc>
+<defs><linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#101827"/><stop offset="1" stop-color="#172b49"/></linearGradient><linearGradient id="a" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#69e1ff"/><stop offset="1" stop-color="#6887ff"/></linearGradient></defs>
+<rect width="960" height="360" rx="34" fill="url(#bg)"/><circle cx="170" cy="180" r="112" fill="#203d62" opacity=".55"/>
+<path d="M170 76 252 108v65c0 61-34 96-82 119-48-23-82-58-82-119v-65z" fill="none" stroke="url(#a)" stroke-width="13" stroke-linejoin="round"/>
+<path d="m119 187 35 35 70-82" fill="none" stroke="#d8f7ff" stroke-width="15" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="330" y="185" fill="#f5f8ff" font-family="Inter,Arial,sans-serif" font-size="86" font-weight="800" letter-spacing="8">ART VPN</text>
+<text x="337" y="242" fill="#a9c2e6" font-family="Inter,Arial,sans-serif" font-size="25" letter-spacing="5">PRIVATE CONNECTION · ANDROID</text>
+</svg>
