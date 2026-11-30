@@ -443,6 +443,20 @@ assert "s.group.updateAccess.Lock()" in dial_selection_replacement
 # and networks can filter gstatic while allowing other HTTPS destinations.
 health_source = core / "common/urltest/urltest.go"
 health_text = health_source.read_text()
+# Match ART Android's GET probe and request headers. HEAD can succeed on a
+# public endpoint while GET (the actual app verification) is silently dropped.
+head_request = """	req, err := http.NewRequest(http.MethodHead, link, nil)
+	if err != nil {
+		return
+	}"""
+get_request = """	req, err := http.NewRequest(http.MethodGet, link, nil)
+	if err != nil {
+		return
+	}
+	req.Header.Set("Cache-Control", "no-cache")
+	req.Header.Set("User-Agent", "ART-VPN-Android/1.0")"""
+assert health_text.count(head_request) == 1, "URLTest health method changed; refusing mismatched health patch"
+health_text = health_text.replace(head_request, get_request, 1)
 import_anchor = 'import (\n\t"context"\n\t"crypto/tls"'
 import_replacement = 'import (\n\t"context"\n\t"crypto/tls"\n\t"fmt"'
 assert health_text.count(import_anchor) == 1, "URLTest import block changed"
