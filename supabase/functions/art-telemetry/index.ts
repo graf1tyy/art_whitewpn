@@ -62,15 +62,28 @@ Deno.serve(async (request: Request) => {
   if (!url || !serviceKey) return json({ error: "server_not_configured" }, 503);
   const admin = createClient(url, serviceKey, { auth: { persistSession: false, autoRefreshToken: false } });
 
-  const since = new Date(Date.now() - 60_000).toISOString();
+  const nowMs = Date.now();
+  const now = new Date(nowMs).toISOString();
+  const { data: previousDevice, error: previousDeviceError } = await admin.from("art_devices")
+    .select("last_seen")
+    .eq("installation_id", installationId)
+    .maybeSingle();
+  if (previousDeviceError) return json({ error: "temporarily_unavailable" }, 503);
+
+  // Heartbeats are expected once a minute. Reject tight loops without storing
+  // a permanent event row for every liveness packet.
+  if (eventType === "heartbeat" && previousDevice?.last_seen &&
+      nowMs - new Date(previousDevice.last_seen).getTime() < 20_000) {
+    return json({ error: "rate_limited" }, 429);
+  }
+
+  const since = new Date(nowMs - 60_000).toISOString();
   const { count, error: rateError } = await admin.from("art_events")
     .select("id", { count: "exact", head: true })
     .eq("installation_id", installationId)
     .gte("created_at", since);
   if (rateError) return json({ error: "temporarily_unavailable" }, 503);
   if ((count || 0) >= 30) return json({ error: "rate_limited" }, 429);
-
-  const now = new Date().toISOString();
   const deviceUpdate: Record<string, unknown> = {
     installation_id: installationId,
     app_version: appVersion,
@@ -87,15 +100,19 @@ Deno.serve(async (request: Request) => {
   const { error: deviceError } = await admin.from("art_devices").upsert(deviceUpdate, { onConflict: "installation_id" });
   if (deviceError) return json({ error: "write_failed" }, 503);
 
-  const { error: eventError } = await admin.from("art_events").insert({
-    installation_id: installationId,
-    event_type: eventType,
-    event_code: eventCode,
-    server_ref: serverRef,
-    app_version: appVersion,
-    created_at: now,
-  });
-  if (eventError) return json({ error: "write_failed" }, 503);
+  // Keep the durable feed for meaningful connection changes and failures;
+  // the liveness heartbeat updates the device/server rows only.
+  if (eventType !== "heartbeat") {
+    const { error: eventError } = await admin.from("art_events").insert({
+      installation_id: installationId,
+      event_type: eventType,
+      event_code: eventCode,
+      server_ref: serverRef,
+      app_version: appVersion,
+      created_at: now,
+    });
+    if (eventError) return json({ error: "write_failed" }, 503);
+  }
 
   if (serverRef) {
     const { data: oldServer } = await admin.from("art_servers")
