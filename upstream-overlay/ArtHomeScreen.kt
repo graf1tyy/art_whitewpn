@@ -1,6 +1,5 @@
 package io.nekohasekai.sfa.compose
 
-import android.os.SystemClock
 import android.util.Log
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -33,7 +32,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -51,25 +49,16 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import io.nekohasekai.libbox.Libbox
-import io.nekohasekai.libbox.OutboundGroup
 import io.nekohasekai.sfa.BuildConfig
 import io.nekohasekai.sfa.artvpn.ArtAutoProfileManager
-import io.nekohasekai.sfa.artvpn.ArtCore
 import io.nekohasekai.sfa.artvpn.ArtReleaseInfo
 import io.nekohasekai.sfa.artvpn.ArtReleaseUpdater
 import io.nekohasekai.sfa.artvpn.ArtTelemetry
+import io.nekohasekai.sfa.artvpn.ArtTunnelKeeper
 import io.nekohasekai.sfa.constant.Status
-import io.nekohasekai.sfa.utils.CommandClient
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import java.io.File
-import java.net.HttpURLConnection
-import java.net.URL
 
 @Composable
 internal fun ArtHomeScreen(
@@ -82,15 +71,9 @@ internal fun ArtHomeScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val lifecycleOwner = LocalLifecycleOwner.current
-    val monitor = remember(scope) { ArtServerMonitor(scope) }
-    val pool by monitor.state.collectAsState()
-    val latestPool by rememberUpdatedState(pool)
-
+    val tunnel by ArtTunnelKeeper.state.collectAsState()
     var refreshing by remember { mutableStateOf(false) }
     var prepareError by remember { mutableStateOf<String?>(null) }
-    var verified by remember { mutableStateOf(false) }
-    var stuck by remember { mutableStateOf(false) }
-    var exit by remember { mutableStateOf<String?>(null) }
     var showServers by remember { mutableStateOf(false) }
     var directRussian by remember { mutableStateOf(ArtAutoProfileManager.isDirectRussian(context)) }
 
@@ -118,66 +101,17 @@ internal fun ArtHomeScreen(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    DisposableEffect(monitor) { onDispose { monitor.disconnect() } }
-
     // "Started" only means Android created the TUN. "Connected" is shown only after
-    // real HTTPS (including DNS) has passed through it.
+    // real HTTPS has passed through it; ArtTunnelKeeper checks and holds the server.
     LaunchedEffect(serviceStatus) {
-        verified = false
-        stuck = false
-        exit = null
-        if (serviceStatus != Status.Started) {
-            monitor.disconnect()
-            return@LaunchedEffect
-        }
-        monitor.connect()
-        var failingSince = SystemClock.elapsedRealtime()
-        var failures = 0
-        var lastTest = failingSince
-        var lastRebuild = 0L
-        var exitTag: String? = null
-        while (true) {
-            val ok = verifyTunnel()
-            val now = SystemClock.elapsedRealtime()
-            val tag = latestPool.activeTag
-            if (ok) {
-                verified = true
-                stuck = false
-                failures = 0
-                failingSince = now
-                if (tag != null) ArtAutoProfileManager.markWorking(context, tag)
-                if (exit == null || exitTag != tag) {
-                    exit = exitAddress()
-                    exitTag = tag
-                }
-                delay(10_000L)
-                continue
-            }
-            failures++
-            // A single lost request on mobile data is not a dead tunnel.
-            if (failures >= 2) {
-                verified = false
-                exit = null
-            }
-            // Ask sing-box to re-test the pool; it then switches to a live server.
-            if (failures >= 2 && now - lastTest >= 8_000L) {
-                lastTest = now
-                if (ArtAutoProfileManager.pinnedTag(context) != null) {
-                    monitor.choose(context, null)
-                }
-                monitor.testAll()
-            }
-            if (now - failingSince >= 30_000L) {
-                stuck = true
-                if (now - lastRebuild >= 90_000L) {
-                    lastRebuild = now
-                    ArtTelemetry.report(context, "tunnel_verification_failed", "https_timeout", tag)
-                    refresh(force = true, failed = latestPool.dead())
-                }
-            }
-            delay(1_000L)
+        when (serviceStatus) {
+            Status.Started -> ArtTunnelKeeper.start(context)
+            Status.Stopped, Status.Stopping -> ArtTunnelKeeper.stop()
+            else -> Unit
         }
     }
+    val verified = serviceStatus == Status.Started && tunnel.verified
+    val stuck = tunnel.stuck
 
     var telemetryConsent by remember { mutableStateOf(ArtTelemetry.getConsent(context)) }
     // Without a configured server there is nothing to ask consent for.
@@ -185,7 +119,7 @@ internal fun ArtHomeScreen(
     var showTelemetrySettings by remember { mutableStateOf(telemetryAvailable && telemetryConsent == null) }
     LaunchedEffect(verified, telemetryConsent) {
         if (verified && telemetryConsent == true) {
-            ArtTelemetry.report(context, "connected", "https_verified", latestPool.activeTag)
+            ArtTelemetry.report(context, "connected", "https_verified", tunnel.activeTag)
         }
     }
 
@@ -244,7 +178,7 @@ internal fun ArtHomeScreen(
                     textAlign = TextAlign.Center,
                 )
                 Spacer(Modifier.height(6.dp))
-                val server = pool.activeTag?.let { ArtAutoProfileManager.serverDisplayName(context, it) }
+                val server = tunnel.activeTag?.let { ArtAutoProfileManager.serverDisplayName(context, it) }
                 Text(
                     if (connected) server?.let { "Сервер: $it" } ?: "Определяем сервер…" else " ",
                     color = Color(0xFF858585),
@@ -252,7 +186,7 @@ internal fun ArtHomeScreen(
                     textAlign = TextAlign.Center,
                 )
                 Text(
-                    if (connected) exit ?: " " else " ",
+                    if (connected) tunnel.exit ?: " " else " ",
                     color = Color(0xFF858585),
                     fontSize = 13.sp,
                 )
@@ -306,7 +240,7 @@ internal fun ArtHomeScreen(
                 if (running && stuck) {
                     TextButton(
                         enabled = !refreshing,
-                        onClick = { refresh(force = true, failed = latestPool.dead()) },
+                        onClick = { refresh(force = true, failed = tunnel.delays.filter { it.value <= 0 }.keys) },
                         modifier = Modifier.semantics { contentDescription = "Retry server search" },
                     ) { Text("Найти другие серверы", color = Color.White) }
                 }
@@ -400,14 +334,14 @@ internal fun ArtHomeScreen(
             onDismissRequest = { showServers = false },
             title = { Text("Серверы") },
             text = {
-                val alive = pool.delays.filter { it.value > 0 }.entries.sortedBy { it.value }
+                val alive = tunnel.delays.filter { it.value > 0 }.entries.sortedBy { it.value }
                 LazyColumn(modifier = Modifier.fillMaxWidth().heightIn(max = 360.dp)) {
                     item {
                         Text(
                             "Авто — самый быстрый из рабочих",
                             fontWeight = FontWeight.SemiBold,
                             modifier = Modifier.fillMaxWidth().clickable {
-                                monitor.choose(context, null)
+                                ArtTunnelKeeper.choose(null)
                                 showServers = false
                             }.padding(vertical = 12.dp),
                         )
@@ -415,9 +349,9 @@ internal fun ArtHomeScreen(
                     items(alive, key = { it.key }) { (tag, ms) ->
                         val name = ArtAutoProfileManager.serverDisplayName(context, tag) ?: tag
                         Text(
-                            (if (tag == pool.activeTag) "● " else "") + "$name · $ms мс",
+                            (if (tag == tunnel.activeTag) "● " else "") + "$name · $ms мс",
                             modifier = Modifier.fillMaxWidth().clickable {
-                                monitor.choose(context, tag)
+                                ArtTunnelKeeper.choose(tag)
                                 showServers = false
                             }.padding(vertical = 10.dp),
                         )
@@ -425,7 +359,7 @@ internal fun ArtHomeScreen(
                     if (alive.isEmpty()) item { Text("Пока ни один сервер не ответил") }
                 }
             },
-            confirmButton = { TextButton(onClick = { monitor.testAll() }) { Text("Проверить заново") } },
+            confirmButton = { TextButton(onClick = { ArtTunnelKeeper.testAll() }) { Text("Проверить заново") } },
             dismissButton = { TextButton(onClick = { showServers = false }) { Text("Закрыть") } },
         )
     }
@@ -574,99 +508,5 @@ internal fun ArtHomeScreen(
                 ) { Text("Позже") }
             },
         )
-    }
-}
-
-private fun get(address: String): HttpURLConnection =
-    (URL(address).openConnection() as HttpURLConnection).apply {
-        connectTimeout = 3_500
-        readTimeout = 3_500
-        instanceFollowRedirects = false
-        useCaches = false
-        setRequestProperty("Connection", "close")
-        setRequestProperty("User-Agent", "ART-VPN-Android/1.0")
-    }
-
-private suspend fun verifyTunnel(): Boolean = withContext(Dispatchers.IO) {
-    listOf(ArtCore.HEALTH_URL, "https://cp.cloudflare.com/generate_204").any { address ->
-        runCatching {
-            val connection = get(address)
-            try {
-                connection.responseCode == 204
-            } finally {
-                connection.disconnect()
-            }
-        }.getOrDefault(false)
-    }
-}
-
-/** The address websites now see, e.g. "IP 1.2.3.4 · Германия". */
-private suspend fun exitAddress(): String? = withContext(Dispatchers.IO) {
-    runCatching {
-        val connection = get("https://www.cloudflare.com/cdn-cgi/trace")
-        val fields = try {
-            connection.inputStream.bufferedReader().readLines().associate {
-                it.substringBefore('=') to it.substringAfter('=')
-            }
-        } finally {
-            connection.disconnect()
-        }
-        fields["ip"]?.let { ip -> "IP $ip" + fields["loc"]?.let { " · ${ArtCore.countryName(it)}" }.orEmpty() }
-    }.getOrNull()
-}
-
-private data class PoolState(
-    val activeTag: String? = null,
-    /** Server tag to last HTTPS delay in ms; 0 means the check failed or has not run. */
-    val delays: Map<String, Int> = emptyMap(),
-) {
-    /** Failed servers, only meaningful when at least one check has finished. */
-    fun dead(): Set<String> = delays.filter { it.value <= 0 }.keys
-}
-
-/** Live view of the sing-box groups, plus the two commands the screen needs. */
-private class ArtServerMonitor(private val scope: CoroutineScope) : CommandClient.Handler {
-    val state = MutableStateFlow(PoolState())
-    private val client = CommandClient(scope, CommandClient.ConnectionType.Groups, this)
-
-    fun connect() = client.connect()
-
-    fun disconnect() {
-        client.disconnect()
-        state.value = PoolState()
-    }
-
-    fun testAll() {
-        scope.launch(Dispatchers.IO) {
-            runCatching { Libbox.newStandaloneCommandClient().urlTest(ArtCore.AUTO_TAG) }
-                .onFailure { Log.w("ART-VPN", "URL test failed", it) }
-        }
-    }
-
-    /** null returns to automatic selection. */
-    fun choose(context: android.content.Context, tag: String?) {
-        ArtAutoProfileManager.setPinnedTag(context, tag)
-        scope.launch(Dispatchers.IO) {
-            runCatching {
-                Libbox.newStandaloneCommandClient().selectOutbound(ArtCore.SELECT_TAG, tag ?: ArtCore.AUTO_TAG)
-            }.onFailure { Log.w("ART-VPN", "Unable to select server", it) }
-        }
-    }
-
-    override fun onDisconnected() {
-        state.value = PoolState()
-    }
-
-    override fun updateGroups(newGroups: MutableList<OutboundGroup>) {
-        val auto = newGroups.firstOrNull { it.tag == ArtCore.AUTO_TAG } ?: return
-        val choice = newGroups.firstOrNull { it.tag == ArtCore.SELECT_TAG }?.selected
-        val delays = LinkedHashMap<String, Int>()
-        val iterator = auto.items
-        while (iterator.hasNext()) {
-            val item = iterator.next()
-            delays[item.tag] = item.urlTestDelay
-        }
-        val active = if (choice == null || choice == ArtCore.AUTO_TAG) auto.selected else choice
-        state.value = PoolState(active.takeIf { it.startsWith("art-") }, delays)
     }
 }

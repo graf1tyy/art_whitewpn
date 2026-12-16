@@ -122,6 +122,7 @@ dest.mkdir(parents=True, exist_ok=True)
 (dest / "ArtReleaseUpdater.kt").write_bytes((art / "upstream-overlay/ArtReleaseUpdater.kt").read_bytes())
 (dest / "ArtTelemetry.kt").write_bytes((art / "upstream-overlay/ArtTelemetry.kt").read_bytes())
 (dest / "ArtCore.kt").write_bytes((art / "upstream-overlay/ArtCore.kt").read_bytes())
+(dest / "ArtTunnelKeeper.kt").write_bytes((art / "upstream-overlay/ArtTunnelKeeper.kt").read_bytes())
 
 application = up / "app/src/main/java/io/nekohasekai/sfa/Application.kt"
 a = application.read_text()
