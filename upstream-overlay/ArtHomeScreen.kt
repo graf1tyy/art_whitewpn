@@ -1,11 +1,5 @@
 package io.nekohasekai.sfa.compose
 
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
 import android.os.SystemClock
 import android.util.Log
 import androidx.compose.foundation.background
@@ -14,64 +8,68 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
-import io.nekohasekai.sfa.constant.Status
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
-import java.net.HttpURLConnection
-import java.net.URL
-import java.io.File
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import io.nekohasekai.libbox.Libbox
 import io.nekohasekai.libbox.OutboundGroup
+import io.nekohasekai.sfa.BuildConfig
 import io.nekohasekai.sfa.artvpn.ArtAutoProfileManager
+import io.nekohasekai.sfa.artvpn.ArtCore
 import io.nekohasekai.sfa.artvpn.ArtReleaseInfo
 import io.nekohasekai.sfa.artvpn.ArtReleaseUpdater
 import io.nekohasekai.sfa.artvpn.ArtTelemetry
+import io.nekohasekai.sfa.constant.Status
 import io.nekohasekai.sfa.utils.CommandClient
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
 
 @Composable
 internal fun ArtHomeScreen(
@@ -80,53 +78,115 @@ internal fun ArtHomeScreen(
     modifier: Modifier = Modifier,
     onConnect: () -> Unit,
     onDisconnect: () -> Unit,
-    onRetry: () -> Unit,
 ) {
-    val commandScope = rememberCoroutineScope()
-    val serverMonitor = remember(commandScope) { ArtServerMonitor(commandScope) }
-    val selectedServerTag by serverMonitor.selectedTag.collectAsState()
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val lifecycleOwner = LocalLifecycleOwner.current
-    val latestServiceStatus by rememberUpdatedState(serviceStatus)
-    var appOpenRefreshInProgress by remember { mutableStateOf(false) }
-    val groupRevision by serverMonitor.groupRevision.collectAsState()
-    val selectedServer = remember(context, selectedServerTag, groupRevision) {
-        selectedServerTag?.let { ArtAutoProfileManager.serverDisplayName(context, it) }
-    }
-    val latestSelectedServerTag by rememberUpdatedState(selectedServerTag)
-    val latestSelectedServer by rememberUpdatedState(selectedServer)
-    var telemetryConsent by remember(context) { mutableStateOf(ArtTelemetry.getConsent(context)) }
-    var showTelemetryPrompt by remember(telemetryConsent) { mutableStateOf(telemetryConsent == null) }
-    var showTelemetrySettings by remember { mutableStateOf(false) }
-    var telemetryAttemptStarted by remember { mutableStateOf(false) }
-    var telemetrySessionStarted by remember { mutableStateOf(false) }
+    val monitor = remember(scope) { ArtServerMonitor(scope) }
+    val pool by monitor.state.collectAsState()
+    val latestPool by rememberUpdatedState(pool)
 
-    // Refresh a stale pool when the app returns to the foreground, but never
-    // reload a live VPN profile merely because the user opened the dashboard.
-    DisposableEffect(lifecycleOwner, context) {
-        val refreshWhenStopped = {
-            if (latestServiceStatus == Status.Stopped && !appOpenRefreshInProgress) {
-                appOpenRefreshInProgress = true
-                commandScope.launch {
-                    try {
-                        Log.i("ART-BOOT", "Refreshing server pool before Connect")
-                        ArtAutoProfileManager.refreshOnAppOpen(context)
-                    } catch (error: Exception) {
-                        Log.w("ART-BOOT", "Foreground server refresh failed: ${error.message}", error)
-                    } finally {
-                        appOpenRefreshInProgress = false
-                    }
-                }
+    var refreshing by remember { mutableStateOf(false) }
+    var prepareError by remember { mutableStateOf<String?>(null) }
+    var verified by remember { mutableStateOf(false) }
+    var stuck by remember { mutableStateOf(false) }
+    var exit by remember { mutableStateOf<String?>(null) }
+    var showServers by remember { mutableStateOf(false) }
+    var directRussian by remember { mutableStateOf(ArtAutoProfileManager.isDirectRussian(context)) }
+
+    fun refresh(force: Boolean, failed: Set<String> = emptySet()) {
+        if (refreshing) return
+        refreshing = true
+        prepareError = null
+        scope.launch {
+            try {
+                ArtAutoProfileManager.installOrRefresh(context, force, failed)
+            } catch (error: Exception) {
+                Log.w("ART-VPN", "Server refresh failed", error)
+                prepareError = error.message ?: "Не удалось загрузить серверы"
+            } finally {
+                refreshing = false
             }
         }
+    }
+
+    DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_START) refreshWhenStopped()
+            if (event == Lifecycle.Event.ON_START) refresh(force = false)
         }
         lifecycleOwner.lifecycle.addObserver(observer)
-        if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
-            refreshWhenStopped()
-        }
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    DisposableEffect(monitor) { onDispose { monitor.disconnect() } }
+
+    // "Started" only means Android created the TUN. "Connected" is shown only after
+    // real HTTPS (including DNS) has passed through it.
+    LaunchedEffect(serviceStatus) {
+        verified = false
+        stuck = false
+        exit = null
+        if (serviceStatus != Status.Started) {
+            monitor.disconnect()
+            return@LaunchedEffect
+        }
+        monitor.connect()
+        var failingSince = SystemClock.elapsedRealtime()
+        var failures = 0
+        var lastTest = failingSince
+        var lastRebuild = 0L
+        var exitTag: String? = null
+        while (true) {
+            val ok = verifyTunnel()
+            val now = SystemClock.elapsedRealtime()
+            val tag = latestPool.activeTag
+            if (ok) {
+                verified = true
+                stuck = false
+                failures = 0
+                failingSince = now
+                if (tag != null) ArtAutoProfileManager.markWorking(context, tag)
+                if (exit == null || exitTag != tag) {
+                    exit = exitAddress()
+                    exitTag = tag
+                }
+                delay(10_000L)
+                continue
+            }
+            failures++
+            // A single lost request on mobile data is not a dead tunnel.
+            if (failures >= 2) {
+                verified = false
+                exit = null
+            }
+            // Ask sing-box to re-test the pool; it then switches to a live server.
+            if (failures >= 2 && now - lastTest >= 8_000L) {
+                lastTest = now
+                if (ArtAutoProfileManager.pinnedTag(context) != null) {
+                    monitor.choose(context, null)
+                }
+                monitor.testAll()
+            }
+            if (now - failingSince >= 30_000L) {
+                stuck = true
+                if (now - lastRebuild >= 90_000L) {
+                    lastRebuild = now
+                    ArtTelemetry.report(context, "tunnel_verification_failed", "https_timeout", tag)
+                    refresh(force = true, failed = latestPool.dead())
+                }
+            }
+            delay(1_000L)
+        }
+    }
+
+    var telemetryConsent by remember { mutableStateOf(ArtTelemetry.getConsent(context)) }
+    // Without a configured server there is nothing to ask consent for.
+    val telemetryAvailable = BuildConfig.ART_TELEMETRY_ENDPOINT.isNotBlank()
+    var showTelemetrySettings by remember { mutableStateOf(telemetryAvailable && telemetryConsent == null) }
+    LaunchedEffect(verified, telemetryConsent) {
+        if (verified && telemetryConsent == true) {
+            ArtTelemetry.report(context, "connected", "https_verified", latestPool.activeTag)
+        }
     }
 
     var availableUpdate by remember { mutableStateOf<ArtReleaseInfo?>(null) }
@@ -137,7 +197,6 @@ internal fun ArtHomeScreen(
     var updateError by remember { mutableStateOf<String?>(null) }
     var waitingForInstallPermission by remember { mutableStateOf(false) }
     var installPermissionGranted by remember { mutableStateOf(ArtReleaseUpdater.canInstallPackages(context)) }
-
     LaunchedEffect(waitingForInstallPermission) {
         if (waitingForInstallPermission) {
             while (!ArtReleaseUpdater.canInstallPackages(context)) delay(700L)
@@ -146,241 +205,67 @@ internal fun ArtHomeScreen(
         }
     }
 
-    LaunchedEffect(serviceStatus) {
-        Log.i("ART-VPN", "VPN service status changed: $serviceStatus")
-        if (serviceStatus == Status.Started) serverMonitor.connect() else serverMonitor.disconnect()
-    }
-    DisposableEffect(serverMonitor) {
-        onDispose { serverMonitor.disconnect() }
-    }
-
-    var tunnelVerified by remember { mutableStateOf(false) }
-    var preparationTimedOut by remember { mutableStateOf(false) }
-    var retryCount by remember { mutableIntStateOf(0) }
-    var tunnelRetryAvailable by remember { mutableStateOf(false) }
-
-    LaunchedEffect(serviceStatus, canConnect, retryCount) {
-        preparationTimedOut = false
-        if (serviceStatus == Status.Stopped && !canConnect) {
-            delay(45_000L)
-            preparationTimedOut = true
-        }
-    }
-
-    // "Started" only means Android created the VPN interface. Do not call it
-    // connected until a real HTTPS 204 response has passed through the tunnel.
-    // If the server pool stays unhealthy, refresh it automatically. After that,
-    // expose a manual retry instead of leaving the user on an endless spinner.
-    LaunchedEffect(serviceStatus, retryCount) {
-        tunnelVerified = false
-        tunnelRetryAvailable = false
-        if (serviceStatus == Status.Started) {
-            var failedSince = SystemClock.elapsedRealtime()
-            var lastRecoveryAt = 0L
-            var lastDiagnosticAt = 0L
-            var telemetryTimeoutReported = false
-            while (true) {
-                val httpsVerified = verifyArtTunnel()
-                tunnelVerified = httpsVerified
-                // A missing display label is not a tunnel failure. Only verified
-                // HTTPS traffic should suppress recovery or trigger a reconnect.
-                val ready = httpsVerified
-                val now = SystemClock.elapsedRealtime()
-                if (ready) {
-                    telemetryTimeoutReported = false
-                    failedSince = now
-                    lastRecoveryAt = 0L
-                    lastDiagnosticAt = 0L
-                    tunnelRetryAvailable = false
-                } else {
-                    val unavailableFor = now - failedSince
-                    if (now - lastDiagnosticAt >= 15_000L) {
-                        lastDiagnosticAt = now
-                        Log.w(
-                            "ART-VPN",
-                            "Connection not ready: https=$httpsVerified selectedTag=$latestSelectedServerTag " +
-                                "serverLabelPresent=${!latestSelectedServer.isNullOrBlank()} elapsedMs=$unavailableFor"
-                        )
-                    }
-                    if (unavailableFor >= 35_000L && !telemetryTimeoutReported) {
-                        telemetryTimeoutReported = true
-                        ArtTelemetry.report(context, "tunnel_verification_failed", "https_timeout", latestSelectedServerTag)
-                    }
-                    if (unavailableFor >= 35_000L &&
-                        (lastRecoveryAt == 0L || now - lastRecoveryAt >= 90_000L)
-                    ) {
-                        lastRecoveryAt = now
-                        Log.w("ART-VPN", "HTTPS tunnel verification failed for 35s; refreshing and rotating server pool")
-                        onRetry()
-                    }
-                    if (lastRecoveryAt != 0L && now - lastRecoveryAt >= 60_000L) {
-                        tunnelRetryAvailable = true
-                    }
-                }
-                delay(if (ready) 12_000L else 1_500L)
-            }
-        }
-    }
-
-    LaunchedEffect(telemetryConsent) {
-        if (telemetryConsent == true) {
-            ArtTelemetry.report(context, "app_open", "app_started")
-        }
-    }
-
-    LaunchedEffect(serviceStatus, tunnelVerified, selectedServerTag, telemetryConsent) {
-        if (telemetryConsent != true) return@LaunchedEffect
-        if (serviceStatus == Status.Starting && !telemetryAttemptStarted) {
-            telemetryAttemptStarted = true
-            ArtTelemetry.report(context, "connect_attempt", "connect_started")
-        }
-        if (serviceStatus == Status.Started && tunnelVerified) {
-            if (!telemetrySessionStarted) {
-                ArtTelemetry.report(context, "connected", "https_verified", selectedServerTag)
-                telemetrySessionStarted = true
-            } else {
-                ArtTelemetry.report(context, "heartbeat", "connected", selectedServerTag)
-            }
-            while (true) {
-                delay(60_000L)
-                ArtTelemetry.report(context, "heartbeat", "connected", selectedServerTag)
-            }
-        } else if (serviceStatus == Status.Stopped) {
-            if (telemetrySessionStarted) {
-                ArtTelemetry.report(context, "disconnected", "vpn_stopped", selectedServerTag)
-            } else if (telemetryAttemptStarted) {
-                ArtTelemetry.report(context, "connection_failed", "vpn_stopped_before_verified", selectedServerTag)
-            }
-            telemetrySessionStarted = false
-            telemetryAttemptStarted = false
-        }
-    }
-
-    val preparing = appOpenRefreshInProgress ||
-        (serviceStatus == Status.Stopped && !canConnect && !preparationTimedOut)
-    val starting = serviceStatus == Status.Starting
-    val stopping = serviceStatus == Status.Stopping
+    val stopped = serviceStatus == Status.Stopped
     val running = serviceStatus == Status.Started
-    // Real HTTPS traffic is authoritative; the live server label is presentation only.
-    val connected = running && tunnelVerified
-    val searching = running && !connected
-    val searchRetryAvailable = running && tunnelRetryAvailable
-    val busy = preparing || starting || stopping || (searching && !searchRetryAvailable)
-    val buttonEnabled = !appOpenRefreshInProgress && (
-        (serviceStatus == Status.Stopped && canConnect) ||
-            (serviceStatus == Status.Stopped && preparationTimedOut) || running
-    )
+    val connected = running && verified
+    val preparing = stopped && !canConnect
+    val busy = serviceStatus == Status.Starting || serviceStatus == Status.Stopping ||
+        (preparing && prepareError == null)
+    val retry = (preparing && prepareError != null && !refreshing)
 
     val statusText = when {
-        appOpenRefreshInProgress -> "Обновляем список серверов"
-        preparationTimedOut -> "Не удалось подготовить серверы"
+        retry -> "Не удалось подготовить серверы"
         preparing -> "Подготавливаем серверы"
-        starting -> "Запускаем VPN"
-        stopping -> "Отключаем VPN"
+        serviceStatus == Status.Starting -> "Запускаем VPN"
+        serviceStatus == Status.Stopping -> "Отключаем VPN"
         connected -> "Подключено · интернет проверен"
-        searchRetryAvailable -> "Серверы не отвечают"
-        searching -> "Ищем рабочий сервер"
+        running && stuck -> "Ищем другие серверы"
+        running -> "Проверяем соединение"
         else -> "Готово к подключению"
     }
-    val actionText = when {
-        appOpenRefreshInProgress -> "ОБНОВЛЕНИЕ СПИСКА"
-        preparationTimedOut || searchRetryAvailable -> "ПОВТОРИТЬ ПОИСК"
-        preparing -> "ПОДГОТОВКА"
-        starting -> "ПОДКЛЮЧЕНИЕ"
-        stopping -> "ОТКЛЮЧЕНИЕ"
-        running -> "ОТКЛЮЧИТЬ"
-        else -> "ПОДКЛЮЧИТЬ"
-    }
+    // While running the button always disconnects, even if no server answers yet.
+    val buttonEnabled = retry || running || (stopped && canConnect)
 
-    val pulseTransition = rememberInfiniteTransition(label = "art-connect-pulse")
-    val pulse by pulseTransition.animateFloat(
-        initialValue = 1f,
-        targetValue = 1.16f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(1_350, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "art-pulse",
-    )
-
-    Surface(
-        modifier = modifier.fillMaxSize(),
-        color = Color(0xFF090909),
-    ) {
+    Surface(modifier = modifier.fillMaxSize(), color = Color(0xFF090909)) {
         Box(modifier = Modifier.fillMaxSize()) {
-        Column(
-            modifier = Modifier.fillMaxSize(),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center,
-        ) {
-            Text(
-                text = "ART",
-                color = Color.White,
-                fontSize = 42.sp,
-                fontWeight = FontWeight.Bold,
-                letterSpacing = 3.sp,
-            )
-            Text(
-                text = "VPN",
-                color = Color(0xFF9A9A9A),
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Medium,
-                letterSpacing = 8.sp,
-            )
-
-            Spacer(Modifier.height(44.dp))
-
-            Text(
-                text = statusText,
-                color = if (connected) Color.White else Color(0xFFB7B7B7),
-                fontSize = 17.sp,
-                fontWeight = if (connected) FontWeight.SemiBold else FontWeight.Normal,
-                textAlign = TextAlign.Center,
-            )
-
-            if (connected) {
-                Spacer(Modifier.height(6.dp))
+            Column(
+                modifier = Modifier.fillMaxSize().padding(horizontal = 24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+            ) {
+                Text("ART", color = Color.White, fontSize = 42.sp, fontWeight = FontWeight.Bold, letterSpacing = 3.sp)
+                Text("VPN", color = Color(0xFF9A9A9A), fontSize = 13.sp, letterSpacing = 8.sp)
+                Spacer(Modifier.height(36.dp))
                 Text(
-                    text = selectedServer?.let { "Сервер: $it" } ?: "Определяем сервер…",
+                    statusText,
+                    color = if (connected) Color.White else Color(0xFFB7B7B7),
+                    fontSize = 17.sp,
+                    fontWeight = if (connected) FontWeight.SemiBold else FontWeight.Normal,
+                    textAlign = TextAlign.Center,
+                )
+                Spacer(Modifier.height(6.dp))
+                val server = pool.activeTag?.let { ArtAutoProfileManager.serverDisplayName(context, it) }
+                Text(
+                    if (connected) server?.let { "Сервер: $it" } ?: "Определяем сервер…" else " ",
                     color = Color(0xFF858585),
                     fontSize = 13.sp,
                     textAlign = TextAlign.Center,
                 )
-            }
-
-            Spacer(Modifier.height(25.dp))
-
-            Box(
-                modifier = Modifier.size(252.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                if (busy) {
-                    Box(
-                        modifier = Modifier
-                            .size(222.dp)
-                            .graphicsLayer {
-                                scaleX = pulse
-                                scaleY = pulse
-                                alpha = 1.16f - pulse
-                            }
-                            .border(1.5.dp, Color.White.copy(alpha = 0.55f), CircleShape),
-                    )
-                } else {
-                    Box(
-                        modifier = Modifier
-                            .size(222.dp)
-                            .border(1.dp, Color.White.copy(alpha = 0.22f), CircleShape),
-                    )
-                }
-
+                Text(
+                    if (connected) exit ?: " " else " ",
+                    color = Color(0xFF858585),
+                    fontSize = 13.sp,
+                )
+                Spacer(Modifier.height(28.dp))
                 Box(
                     modifier = Modifier
                         .size(188.dp)
                         .clip(CircleShape)
-                        .background(Color.White)
+                        .background(if (connected) Color.White else Color(0xFF1B1B1B))
+                        .border(1.5.dp, Color.White.copy(alpha = if (buttonEnabled) 0.7f else 0.2f), CircleShape)
                         .semantics(mergeDescendants = true) {
                             contentDescription = when {
-                                preparationTimedOut || searchRetryAvailable -> "Retry server search"
+                                retry -> "Retry server search"
                                 running -> "Disconnect VPN"
                                 else -> "Connect VPN"
                             }
@@ -388,149 +273,178 @@ internal fun ArtHomeScreen(
                         }
                         .clickable(enabled = buttonEnabled) {
                             when {
-                                running && searchRetryAvailable -> {
-                                    tunnelRetryAvailable = false
-                                    retryCount++
-                                    onRetry()
-                                }
+                                retry -> refresh(force = true)
                                 running -> onDisconnect()
-                                preparationTimedOut -> {
-                                    preparationTimedOut = false
-                                    retryCount++
-                                    onRetry()
-                                }
                                 else -> onConnect()
                             }
                         },
                     contentAlignment = Alignment.Center,
                 ) {
-                    if (busy) {
+                    if (busy || (running && !verified)) {
                         CircularProgressIndicator(
-                            modifier = Modifier.size(58.dp),
-                            color = Color.Black,
-                            strokeWidth = 4.dp,
+                            modifier = Modifier.size(150.dp),
+                            color = Color.White,
+                            strokeWidth = 2.dp,
                         )
-                    } else {
-                        Text(
-                            text = when {
-                            preparationTimedOut || searchRetryAvailable -> "↻"
+                    }
+                    Text(
+                        text = when {
+                            retry -> "↻"
                             connected -> "ON"
+                            running -> "СТОП"
                             else -> "OFF"
                         },
-                            color = Color.Black,
-                            fontSize = 34.sp,
-                            fontWeight = FontWeight.Bold,
-                            letterSpacing = 2.sp,
-                        )
-                    }
+                        color = if (connected) Color.Black else Color.White,
+                        fontSize = 30.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+                Spacer(Modifier.height(24.dp))
+                if (running) {
+                    TextButton(onClick = { showServers = true }) { Text("Выбрать сервер", color = Color.White) }
+                }
+                if (running && stuck) {
+                    TextButton(
+                        enabled = !refreshing,
+                        onClick = { refresh(force = true, failed = latestPool.dead()) },
+                        modifier = Modifier.semantics { contentDescription = "Retry server search" },
+                    ) { Text("Найти другие серверы", color = Color.White) }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("Российские сайты напрямую", color = Color(0xFF9A9A9A), fontSize = 13.sp)
+                    Switch(
+                        checked = directRussian,
+                        onCheckedChange = { enabled ->
+                            directRussian = enabled
+                            scope.launch {
+                                runCatching { ArtAutoProfileManager.setDirectRussian(context, enabled) }
+                                    .onFailure { Log.w("ART-VPN", "Unable to apply routing setting", it) }
+                            }
+                        },
+                    )
+                }
+                prepareError?.let { Text(it, color = Color(0xFFFF8A80), fontSize = 12.sp, textAlign = TextAlign.Center) }
+                if (telemetryAvailable) {
+                    Text(
+                        "Диагностика · настройки",
+                        modifier = Modifier.padding(top = 8.dp).clickable { showTelemetrySettings = true },
+                        color = Color(0xFF666666),
+                        fontSize = 11.sp,
+                    )
                 }
             }
 
-            Spacer(Modifier.height(24.dp))
-
             Text(
-                text = actionText,
-                color = Color.White,
-                fontSize = 15.sp,
-                fontWeight = FontWeight.Bold,
-                letterSpacing = 2.sp,
-            )
-
-            Spacer(Modifier.height(12.dp))
-
-            Text(
-                text = when {
-                    connected -> "Трафик проходит через VPN"
-                    preparationTimedOut || searchRetryAvailable -> "Обновить список рабочих серверов"
-                    else -> "Автоматический подбор лучшего сервера"
-                },
-                color = Color(0xFF858585),
-                fontSize = 13.sp,
-                textAlign = TextAlign.Center,
-            )
-            Spacer(Modifier.height(10.dp))
-            Text(
-                text = if (telemetryConsent == true) "Диагностика включена · настройки" else "Диагностика выключена · настройки",
-                modifier = Modifier.clickable { showTelemetrySettings = true },
-                color = Color(0xFF666666),
+                "by art.",
+                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp),
+                color = Color(0xFF555555),
                 fontSize = 11.sp,
-                textAlign = TextAlign.Center,
             )
-        }
 
-        // Small manual update check in the top-right corner.
-        Box(
-            modifier = Modifier
-                .align(Alignment.TopEnd)
-                .padding(top = 14.dp, end = 14.dp)
-                .size(42.dp)
-                .clip(CircleShape)
-                .background(Color(0xFF191919))
-                .border(1.dp, Color(0xFF454545), CircleShape)
-                .semantics(mergeDescendants = true) {
-                    contentDescription = "Check for updates"
-                    role = Role.Button
-                }
-                .clickable(enabled = !updateCheckInProgress) {
-                    if (!updateCheckInProgress) {
-                        updateCheckInProgress = true
-                        updateCheckMessage = null
-                        commandScope.launch {
-                            try {
-                                val release = ArtReleaseUpdater.findAvailableUpdate(context)
-                                if (release != null) {
-                                    availableUpdate = release
-                                } else {
-                                    updateCheckMessage = "Обновлений нет. Установлена последняя версия ART VPN."
+            // Small manual update check in the top-right corner.
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(top = 14.dp, end = 14.dp)
+                    .size(42.dp)
+                    .clip(CircleShape)
+                    .background(Color(0xFF191919))
+                    .border(1.dp, Color(0xFF454545), CircleShape)
+                    .semantics(mergeDescendants = true) {
+                        contentDescription = "Check for updates"
+                        role = Role.Button
+                    }
+                    .clickable(enabled = !updateCheckInProgress) {
+                        if (!updateCheckInProgress) {
+                            updateCheckInProgress = true
+                            updateCheckMessage = null
+                            scope.launch {
+                                try {
+                                    val release = ArtReleaseUpdater.findAvailableUpdate(context)
+                                    if (release != null) {
+                                        availableUpdate = release
+                                    } else {
+                                        updateCheckMessage = "Обновлений нет. Установлена последняя версия ART VPN."
+                                    }
+                                } catch (error: Exception) {
+                                    Log.w("ART-UPDATE", "Manual update check failed: ${error.message}", error)
+                                    updateCheckMessage = "Не удалось проверить обновления. ${error.message ?: "Проверь интернет."}"
+                                } finally {
+                                    updateCheckInProgress = false
                                 }
-                            } catch (error: Exception) {
-                                Log.w("ART-UPDATE", "Manual update check failed: ${error.message}", error)
-                                updateCheckMessage = "Не удалось проверить обновления. ${error.message ?: "Проверь интернет."}"
-                            } finally {
-                                updateCheckInProgress = false
                             }
                         }
-                    }
-                },
-            contentAlignment = Alignment.Center,
-        ) {
-            if (updateCheckInProgress) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(17.dp),
-                    color = Color.White,
-                    strokeWidth = 2.dp,
-                )
-            } else {
-                Text(
-                    text = "↻",
-                    color = Color.White,
-                    fontSize = 21.sp,
-                    fontWeight = FontWeight.Medium,
-                )
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                if (updateCheckInProgress) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(17.dp),
+                        color = Color.White,
+                        strokeWidth = 2.dp,
+                    )
+                } else {
+                    Text(
+                        text = "↻",
+                        color = Color.White,
+                        fontSize = 21.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
+                }
             }
-        }
         }
     }
 
-    if (showTelemetryPrompt || showTelemetrySettings) {
+    if (showServers) {
         AlertDialog(
-            onDismissRequest = {
-                showTelemetryPrompt = false
-                showTelemetrySettings = false
+            onDismissRequest = { showServers = false },
+            title = { Text("Серверы") },
+            text = {
+                val alive = pool.delays.filter { it.value > 0 }.entries.sortedBy { it.value }
+                LazyColumn(modifier = Modifier.fillMaxWidth().heightIn(max = 360.dp)) {
+                    item {
+                        Text(
+                            "Авто — самый быстрый из рабочих",
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.fillMaxWidth().clickable {
+                                monitor.choose(context, null)
+                                showServers = false
+                            }.padding(vertical = 12.dp),
+                        )
+                    }
+                    items(alive, key = { it.key }) { (tag, ms) ->
+                        val name = ArtAutoProfileManager.serverDisplayName(context, tag) ?: tag
+                        Text(
+                            (if (tag == pool.activeTag) "● " else "") + "$name · $ms мс",
+                            modifier = Modifier.fillMaxWidth().clickable {
+                                monitor.choose(context, tag)
+                                showServers = false
+                            }.padding(vertical = 10.dp),
+                        )
+                    }
+                    if (alive.isEmpty()) item { Text("Пока ни один сервер не ответил") }
+                }
             },
+            confirmButton = { TextButton(onClick = { monitor.testAll() }) { Text("Проверить заново") } },
+            dismissButton = { TextButton(onClick = { showServers = false }) { Text("Закрыть") } },
+        )
+    }
+
+    if (showTelemetrySettings) {
+        AlertDialog(
+            onDismissRequest = { showTelemetrySettings = false },
             title = { Text("Анонимная диагностика ART VPN") },
             text = {
                 Text(
                     "Можно отправлять обезличенные технические события: версию приложения, этап подключения, код ошибки и короткий отпечаток сервера. " +
                         "IP-адреса, сайты, DNS-запросы, содержимое трафика, VLESS-ссылки и полные системные логи не собираются. " +
-                        "Решение можно изменить в любой момент здесь же."
+                        "Решение можно изменить в любой момент здесь же.",
                 )
             },
             confirmButton = {
                 TextButton(onClick = {
                     ArtTelemetry.setConsent(context, true)
                     telemetryConsent = true
-                    showTelemetryPrompt = false
                     showTelemetrySettings = false
                 }) { Text("Разрешить отправку") }
             },
@@ -538,7 +452,6 @@ internal fun ArtHomeScreen(
                 TextButton(onClick = {
                     ArtTelemetry.setConsent(context, false)
                     telemetryConsent = false
-                    showTelemetryPrompt = false
                     showTelemetrySettings = false
                 }) { Text("Не отправлять") }
             },
@@ -620,7 +533,7 @@ internal fun ArtHomeScreen(
                         } else {
                             updateDownloading = true
                             updateError = null
-                            commandScope.launch {
+                            scope.launch {
                                 try {
                                     val file = ArtReleaseUpdater.downloadAndVerify(context, release)
                                     downloadedUpdate = file
@@ -664,80 +577,96 @@ internal fun ArtHomeScreen(
     }
 }
 
-private suspend fun verifyArtTunnel(): Boolean = withContext(Dispatchers.IO) {
-    // Use a fast path first. The previous parallel implementation waited for
-    // both blocking HttpURLConnection jobs to finish, even after one returned 204.
-    // Sequential bounded probes return immediately on the first verified tunnel.
-    val endpoints = listOf(
-        "https://www.gstatic.com/generate_204",
-        "https://cp.cloudflare.com/generate_204",
-    )
-    for (endpoint in endpoints) {
-        var connection: HttpURLConnection? = null
-        try {
-            connection = URL(endpoint).openConnection() as HttpURLConnection
-            connection.connectTimeout = 3_500
-            connection.readTimeout = 3_500
-            connection.requestMethod = "GET"
-            connection.instanceFollowRedirects = false
-            connection.useCaches = false
-            connection.setRequestProperty("Cache-Control", "no-cache")
-            connection.setRequestProperty("Connection", "close")
-            connection.setRequestProperty("User-Agent", "ART-VPN-Android/1.0")
-            val status = connection.responseCode
-            if (status == 204) {
-                Log.i("ART-VPN", "Verified HTTPS through VPN tunnel via ${URL(endpoint).host}")
-                return@withContext true
-            }
-            Log.d("ART-VPN", "Tunnel probe ${URL(endpoint).host} returned HTTP $status, expected 204")
-        } catch (error: Exception) {
-            Log.d("ART-VPN", "Tunnel probe ${URL(endpoint).host} failed: ${error.message}")
-        } finally {
-            connection?.disconnect()
-        }
+private fun get(address: String): HttpURLConnection =
+    (URL(address).openConnection() as HttpURLConnection).apply {
+        connectTimeout = 3_500
+        readTimeout = 3_500
+        instanceFollowRedirects = false
+        useCaches = false
+        setRequestProperty("Connection", "close")
+        setRequestProperty("User-Agent", "ART-VPN-Android/1.0")
     }
-    false
+
+private suspend fun verifyTunnel(): Boolean = withContext(Dispatchers.IO) {
+    listOf(ArtCore.HEALTH_URL, "https://cp.cloudflare.com/generate_204").any { address ->
+        runCatching {
+            val connection = get(address)
+            try {
+                connection.responseCode == 204
+            } finally {
+                connection.disconnect()
+            }
+        }.getOrDefault(false)
+    }
 }
 
+/** The address websites now see, e.g. "IP 1.2.3.4 · Германия". */
+private suspend fun exitAddress(): String? = withContext(Dispatchers.IO) {
+    runCatching {
+        val connection = get("https://www.cloudflare.com/cdn-cgi/trace")
+        val fields = try {
+            connection.inputStream.bufferedReader().readLines().associate {
+                it.substringBefore('=') to it.substringAfter('=')
+            }
+        } finally {
+            connection.disconnect()
+        }
+        fields["ip"]?.let { ip -> "IP $ip" + fields["loc"]?.let { " · ${ArtCore.countryName(it)}" }.orEmpty() }
+    }.getOrNull()
+}
 
-/** Reads the live selection from sing-box instead of guessing from the profile list. */
-private class ArtServerMonitor(scope: CoroutineScope) : CommandClient.Handler {
-    private val _selectedTag = MutableStateFlow<String?>(null)
-    val selectedTag: StateFlow<String?> = _selectedTag.asStateFlow()
-    private val _groupRevision = MutableStateFlow(0)
-    val groupRevision: StateFlow<Int> = _groupRevision.asStateFlow()
+private data class PoolState(
+    val activeTag: String? = null,
+    /** Server tag to last HTTPS delay in ms; 0 means the check failed or has not run. */
+    val delays: Map<String, Int> = emptyMap(),
+) {
+    /** Failed servers, only meaningful when at least one check has finished. */
+    fun dead(): Set<String> = delays.filter { it.value <= 0 }.keys
+}
 
-    private val client = CommandClient(
-        scope,
-        CommandClient.ConnectionType.Groups,
-        this,
-    )
+/** Live view of the sing-box groups, plus the two commands the screen needs. */
+private class ArtServerMonitor(private val scope: CoroutineScope) : CommandClient.Handler {
+    val state = MutableStateFlow(PoolState())
+    private val client = CommandClient(scope, CommandClient.ConnectionType.Groups, this)
 
     fun connect() = client.connect()
 
     fun disconnect() {
         client.disconnect()
-        _selectedTag.value = null
-        _groupRevision.value += 1
+        state.value = PoolState()
+    }
+
+    fun testAll() {
+        scope.launch(Dispatchers.IO) {
+            runCatching { Libbox.newStandaloneCommandClient().urlTest(ArtCore.AUTO_TAG) }
+                .onFailure { Log.w("ART-VPN", "URL test failed", it) }
+        }
+    }
+
+    /** null returns to automatic selection. */
+    fun choose(context: android.content.Context, tag: String?) {
+        ArtAutoProfileManager.setPinnedTag(context, tag)
+        scope.launch(Dispatchers.IO) {
+            runCatching {
+                Libbox.newStandaloneCommandClient().selectOutbound(ArtCore.SELECT_TAG, tag ?: ArtCore.AUTO_TAG)
+            }.onFailure { Log.w("ART-VPN", "Unable to select server", it) }
+        }
     }
 
     override fun onDisconnected() {
-        Log.w("ART-VPN", "Command client disconnected from sing-box group monitor")
-        _selectedTag.value = null
-        _groupRevision.value += 1
+        state.value = PoolState()
     }
 
     override fun updateGroups(newGroups: MutableList<OutboundGroup>) {
-        val nextTag = newGroups
-            .firstOrNull { it.tag == "art-auto" }
-            ?.selected
-            ?.takeIf { it.startsWith("art-") }
-        if (nextTag != _selectedTag.value) {
-            Log.i("ART-VPN", "Live urltest selection changed: ${nextTag ?: "none"}")
-            _selectedTag.value = nextTag
+        val auto = newGroups.firstOrNull { it.tag == ArtCore.AUTO_TAG } ?: return
+        val choice = newGroups.firstOrNull { it.tag == ArtCore.SELECT_TAG }?.selected
+        val delays = LinkedHashMap<String, Int>()
+        val iterator = auto.items
+        while (iterator.hasNext()) {
+            val item = iterator.next()
+            delays[item.tag] = item.urlTestDelay
         }
-        // SharedPreferences can be refreshed while the live tag stays the same.
-        // Force recomposition so the tag-to-name map is resolved again.
-        _groupRevision.value += 1
+        val active = if (choice == null || choice == ArtCore.AUTO_TAG) auto.selected else choice
+        state.value = PoolState(active.takeIf { it.startsWith("art-") }, delays)
     }
 }

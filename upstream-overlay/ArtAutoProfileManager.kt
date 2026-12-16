@@ -1,7 +1,6 @@
 package io.nekohasekai.sfa.artvpn
 
 import android.content.Context
-import android.content.SharedPreferences
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
@@ -14,584 +13,299 @@ import io.nekohasekai.sfa.database.TypedProfile
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.withTimeoutOrNull
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.InputStream
 import java.net.HttpURLConnection
-import java.net.URI
+import java.net.InetSocketAddress
+import java.net.Socket
 import java.net.URL
-import java.net.URLDecoder
-import java.nio.charset.StandardCharsets
-import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
 
 /**
- * Creates one native sing-box profile with a urltest outbound group.
- * The sing-box core, VPN service, tun handling and network monitor are the
- * upstream SagerNet Android implementation; ART only provides server feeds.
+ * Android side of ART Auto: feeds (network, disk cache, bundled snapshot), fast
+ * reachability filter and the sing-box profile itself.
  */
 object ArtAutoProfileManager {
     private const val TAG = "ART-AUTO"
     private const val PROFILE_NAME = "ART Auto"
     private const val PREFS = "art_auto_profile"
     private const val KEY_UPDATED = "updated_at"
-    private const val KEY_PROFILE_REVISION = "profile_revision"
-    private const val KEY_SERVER_LABELS = "server_labels"
-    private const val KEY_POOL_ROTATION = "pool_rotation"
-    private const val KEY_LAST_APP_OPEN_ATTEMPT = "last_app_open_attempt"
-    private const val APP_OPEN_REFRESH_INTERVAL_MS = 10L * 60 * 1000
-    private const val PROFILE_REVISION = 21
-    private const val REFRESH_INTERVAL = 60L * 60 * 1000
+    private const val KEY_REVISION = "profile_revision"
+    private const val KEY_LABELS = "server_labels"
+    private const val KEY_POOL = "pool_links"
+    private const val KEY_KNOWN_GOOD = "known_good"
+    private const val KEY_DIRECT_RU = "direct_russian"
+    private const val KEY_PINNED = "pinned_tag"
+    private const val PROFILE_REVISION = 30
+    private const val REFRESH_INTERVAL = 30L * 60 * 1000
+    private const val POOL_SIZE = 40
     private const val MAX_BODY = 4 * 1024 * 1024
-    private const val MAX_NODES = 96
-    private val uuidPattern = Regex("(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
-    private val refreshLock = Mutex()
-    private val supportedFingerprints = setOf(
-        "chrome", "chrome_psk", "chrome_psk_shuffle", "chrome_padding_psk_shuffle",
-        "chrome_pq", "chrome_pq_psk", "firefox", "edge", "safari", "360",
-        "qq", "ios", "android", "random", "randomized"
-    )
+    private val lock = Mutex()
 
-    // Start with a separately health-checked mobile VLESS bundle. The source
-    // rebuilds its list from measured configs rather than merely aggregating
-    // arbitrary public links. Keep the Russia-focused feeds as additional
-    // candidates, but never let one feed monopolize the pool.
-    private val feedGroups = listOf(
-        // These two sources publish continuously refreshed, pre-tested VLESS
-        // candidates. Keep them first; the mobile whitelist feeds below remain
-        // as fallback pools for operators that restrict outbound destinations.
-        listOf(
-            "https://raw.githubusercontent.com/mehrtat/vless-collector/main/vless.txt",
-            "https://cdn.jsdelivr.net/gh/mehrtat/vless-collector@main/vless.txt"
-        ),
-        listOf(
-            "https://raw.githubusercontent.com/morpheusadam/v2ray-config/main/subs/bundles/best.txt",
-            "https://cdn.jsdelivr.net/gh/morpheusadam/v2ray-config@main/subs/bundles/best.txt"
-        ),
-        listOf(
-            "https://raw.githubusercontent.com/zieng2/wl/main/vless_universal.txt",
-            "https://codeberg.org/zieng2/wl/raw/branch/main/vless_universal.txt",
-            "https://gitlab.com/zieng2/wl/raw/main/vless_universal.txt"
-        ),
-        // Additional maintained RU-focused pool; interleaving keeps it from
-        // monopolizing the first candidates when public sources change.
-        listOf(
-            "https://raw.githubusercontent.com/kort0881/vpn-vless-configs-russia/main/data/githubmirror/ru-sni/vless.txt",
-            "https://raw.githack.com/kort0881/vpn-vless-configs-russia/main/data/githubmirror/ru-sni/vless.txt"
-        ),
-        listOf(
-            "https://translate.yandex.ru/translate?url=https://bitbucket.org/igareck/vpn-configs-for-russia/raw/main/Vless-Reality-White-Lists-Rus-Mobile.txt&lang=de-de",
-            "https://gitlab.com/igareck/vpn-configs-for-russia/-/raw/main/Vless-Reality-White-Lists-Rus-Mobile.txt",
-            "https://raw.githubusercontent.com/igareck/vpn-configs-for-russia/main/Vless-Reality-White-Lists-Rus-Mobile.txt",
-            "https://codeberg.org/igareck/vpn-configs-for-russia/raw/branch/main/Vless-Reality-White-Lists-Rus-Mobile.txt",
-            "https://gitea.com/igareck/vpn-configs-for-russia/raw/branch/main/Vless-Reality-White-Lists-Rus-Mobile.txt",
-            "https://bitbucket.org/igareck/vpn-configs-for-russia/raw/main/Vless-Reality-White-Lists-Rus-Mobile.txt",
-            "https://raw.githack.com/igareck/vpn-configs-for-russia/main/Vless-Reality-White-Lists-Rus-Mobile.txt"
-        ),
-        listOf(
-            "https://translate.yandex.ru/translate?url=https://bitbucket.org/igareck/vpn-configs-for-russia/raw/main/WHITE-CIDR-RU-all.txt&lang=de-de",
-            "https://gitlab.com/igareck/vpn-configs-for-russia/-/raw/main/WHITE-CIDR-RU-all.txt",
-            "https://raw.githubusercontent.com/igareck/vpn-configs-for-russia/main/WHITE-CIDR-RU-all.txt",
-            "https://codeberg.org/igareck/vpn-configs-for-russia/raw/branch/main/WHITE-CIDR-RU-all.txt",
-            "https://gitea.com/igareck/vpn-configs-for-russia/raw/branch/main/WHITE-CIDR-RU-all.txt",
-            "https://bitbucket.org/igareck/vpn-configs-for-russia/raw/main/WHITE-CIDR-RU-all.txt",
-            "https://raw.githack.com/igareck/vpn-configs-for-russia/main/WHITE-CIDR-RU-all.txt"
-        )
-    )
+    private fun prefs(context: Context) =
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
-    suspend fun refreshOnAppOpen(context: Context) =
-        installOrRefresh(context, force = true, fromAppOpen = true)
+    fun isDirectRussian(context: Context) = prefs(context).getBoolean(KEY_DIRECT_RU, true)
 
+    fun pinnedTag(context: Context): String? = prefs(context).getString(KEY_PINNED, null)
+
+    fun setPinnedTag(context: Context, tag: String?) =
+        prefs(context).edit().putString(KEY_PINNED, tag).apply()
+
+    fun serverDisplayName(context: Context, tag: String): String? = runCatching {
+        JSONObject(prefs(context).getString(KEY_LABELS, "{}")!!).optString(tag).takeIf { it.isNotBlank() }
+    }.getOrNull()
+
+    /** Remembers a server that carried real traffic; it goes first next time. */
+    fun markWorking(context: Context, tag: String) {
+        val preferences = prefs(context)
+        val pool = storedPool(preferences.getString(KEY_POOL, null))
+        val link = pool.firstOrNull { it.tag == tag }?.link ?: return
+        val known = knownGood(preferences.getString(KEY_KNOWN_GOOD, null))
+        if (known.firstOrNull()?.link == link) return
+        val updated = (listOf(link) + known.map { it.link }).distinct().take(8)
+        preferences.edit().putString(KEY_KNOWN_GOOD, JSONArray(updated).toString()).apply()
+    }
+
+    private fun knownGood(raw: String?): List<ArtCore.Node> = runCatching {
+        val array = JSONArray(raw ?: "[]")
+        (0 until array.length()).mapNotNull { ArtCore.parseLink(array.getString(it)) }
+    }.getOrDefault(emptyList())
+
+    private fun storedPool(raw: String?): List<ArtCore.Node> = knownGood(raw)
+
+    /**
+     * First launch: builds a profile from cache or the bundled snapshot without
+     * waiting for any download, so Connect is available within seconds.
+     * Otherwise refreshes when stale or [force]d. [failed] servers go last.
+     */
     suspend fun installOrRefresh(
         context: Context,
         force: Boolean = false,
-        fromAppOpen: Boolean = false
-    ) = refreshLock.withLock {
+        failed: Set<String> = emptySet(),
+    ) = lock.withLock {
         withContext(Dispatchers.IO) {
-        val app = context.applicationContext
-        Log.i(TAG, "Profile discovery entered force=$force")
-        val profiles = ProfileManager.list()
-        val existing = profiles.firstOrNull { it.name == PROFILE_NAME }
-        Log.i(TAG, "Profile database ready: count=${profiles.size}, artAutoPresent=${existing != null}")
-        val preferences = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        val lastUpdated = preferences.getLong(KEY_UPDATED, 0L)
-        val savedRevision = preferences.getInt(KEY_PROFILE_REVISION, 0)
-        val connectivity = app.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
-        val activeVpn = runCatching {
-            connectivity?.allNetworks?.any { network ->
-                connectivity.getNetworkCapabilities(network)
-                    ?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true
-            } == true
-        }.onFailure {
-            Log.w(TAG, "Unable to inspect active VPN transports: ${it.message}", it)
-        }.getOrDefault(false)
-        if (activeVpn && (fromAppOpen || !force)) {
-            Log.i(
-                TAG,
-                "Skipping passive profile refresh while an Android VPN is active " +
-                    "(fromAppOpen=$fromAppOpen, force=$force)"
-            )
-            return@withContext
-        }
-        if (fromAppOpen) {
-            val now = System.currentTimeMillis()
-            val lastAttempt = preferences.getLong(KEY_LAST_APP_OPEN_ATTEMPT, 0L)
-            val recentAttempt = now - lastAttempt < APP_OPEN_REFRESH_INTERVAL_MS
-            val recentSuccess = now - lastUpdated < APP_OPEN_REFRESH_INTERVAL_MS
-            if (recentAttempt || recentSuccess) {
-                Log.i(TAG, "App-open refresh throttled: recentAttempt=$recentAttempt recentSuccess=$recentSuccess")
-                return@withContext
+            val app = context.applicationContext
+            val preferences = prefs(app)
+            val existing = ProfileManager.list().firstOrNull { it.name == PROFILE_NAME }
+            if (existing != null && Settings.selectedProfile != existing.id) {
+                Settings.selectedProfile = existing.id
+                Settings.rebuildServiceMode()
             }
-        }
+            val current = preferences.getInt(KEY_REVISION, 0) == PROFILE_REVISION
+            val fresh = System.currentTimeMillis() - preferences.getLong(KEY_UPDATED, 0L) < REFRESH_INTERVAL
+            if (!force && existing != null && current && fresh) return@withContext
 
-        // Never let a stale third-party/default profile run while ART is still
-        // preparing its first server set. A failed first import leaves Connect disabled.
-        if (existing == null && Settings.selectedProfile != -1L) {
-            Settings.selectedProfile = -1L
-            Settings.rebuildServiceMode()
-            Log.i(TAG, "Cleared the non-ART profile while preparing ART Auto")
-        }
+            // Never disturb a live tunnel from a passive (background) refresh.
+            if (!force && existing != null && current && vpnActive(app)) return@withContext
 
-        // ART is a single-purpose VPN: never start an older imported/default
-        // profile just because it remained selected in the upstream database.
-        // This also repairs installations upgraded from builds that left a
-        // non-ART profile selected.
-        val selectionChanged = existing != null && Settings.selectedProfile != existing.id
-        if (selectionChanged) {
-            Settings.selectedProfile = existing.id
-            Settings.rebuildServiceMode()
-            Log.i(TAG, "Forced ART Auto profile selection id=${existing.id}, serviceMode=${Settings.serviceMode}")
-        }
-
-        if (!force && existing != null && savedRevision == PROFILE_REVISION &&
-            System.currentTimeMillis() - lastUpdated < REFRESH_INTERVAL) {
-            if (selectionChanged) reloadRunningService()
-            return@withContext
-        }
-
-        // Bind probes to Wi-Fi/mobile data, never to the VPN being refreshed.
-        // Android may start Application before Wi-Fi/mobile data is registered.
-        // Wait briefly instead of permanently leaving Connect disabled.
-        val physicalNetwork: Network? = withTimeoutOrNull(20_000L) {
-            var selected: Network? = null
-            while (selected == null) {
-                selected = runCatching {
-                    connectivity?.let { manager ->
-                        val usable: (Network) -> Boolean = { network ->
-                            val capabilities = manager.getNetworkCapabilities(network)
-                            capabilities != null &&
-                                capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
-                                !capabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
-                        }
-                        manager.activeNetwork?.takeIf(usable) ?: manager.allNetworks.firstOrNull(usable)
-                    }
-                }.onFailure {
-                    Log.w(TAG, "Unable to inspect Android networks: ${it.message}", it)
-                }.getOrNull()
-                if (selected == null) delay(500L)
+            val network = physicalNetwork(app)
+            val firstRun = existing == null || !current
+            if (firstRun) {
+                // Offline copy first: under a whitelist the list hosts may be unreachable.
+                build(app, loadFeeds(app, network, download = false), network, failed, reload = force)
             }
-            selected
+            val downloaded = loadFeeds(app, network, download = true)
+            build(app, downloaded, network, failed, reload = force)
+            preferences.edit().putLong(KEY_UPDATED, System.currentTimeMillis()).apply()
         }
-        if (physicalNetwork == null) {
-            Log.e(TAG, "No physical internet network after 20 seconds; keeping the current ART Auto profile")
-            if (existing != null) return@withContext
-            error("Android не предоставил приложению физическую сеть с доступом в интернет.")
-        }
-        if (fromAppOpen) {
-            preferences.edit()
-                .putLong(KEY_LAST_APP_OPEN_ATTEMPT, System.currentTimeMillis())
-                .apply()
-        }
-        Log.i(TAG, "Using physical network for ART feed discovery")
+    }
 
-        val feedResults = coroutineScope {
-            feedGroups.map { mirrors -> async { fetchFirstValid(mirrors, physicalNetwork) } }.awaitAll()
+    /** Applies a settings change using the current pool, without network access. */
+    suspend fun setDirectRussian(context: Context, enabled: Boolean) = lock.withLock {
+        withContext(Dispatchers.IO) {
+            val preferences = prefs(context)
+            preferences.edit().putBoolean(KEY_DIRECT_RU, enabled).apply()
+            val pool = storedPool(preferences.getString(KEY_POOL, null))
+            if (pool.isNotEmpty()) save(context.applicationContext, pool, reload = true)
         }
-        Log.i(TAG, "Android feeds returned ${feedResults.sumOf { it.size }} links across ${feedResults.count { it.isNotEmpty() }} feed groups")
-        // Interleave sources so the largest feed cannot monopolize the first
-        // 48 candidates. Each source contributes before any source contributes
-        // its second entry; deduplication then removes overlapping endpoints.
-        val links = buildList {
-            val maxFeedSize = feedResults.maxOfOrNull { it.size } ?: 0
-            for (index in 0 until maxFeedSize) {
-                feedResults.forEach { feed -> feed.getOrNull(index)?.let(::add) }
+    }
+
+    private suspend fun build(
+        context: Context,
+        feeds: List<ArtCore.Node>,
+        network: Network?,
+        failed: Set<String>,
+        reload: Boolean,
+    ) {
+        val known = knownGood(prefs(context).getString(KEY_KNOWN_GOOD, null))
+        val nodes = ArtCore.dedupe(feeds + known)
+        if (nodes.isEmpty()) {
+            Log.w(TAG, "No servers in any feed, keeping the current profile")
+            return
+        }
+        val rtt = probe(nodes, network)
+        val pool = ArtCore.rank(nodes, rtt, known.map { it.tag }, failed, POOL_SIZE)
+            // Nothing answered (no network yet): still produce a profile.
+            .ifEmpty { nodes.take(POOL_SIZE) }
+        Log.i(TAG, "Pool: ${pool.size} of ${nodes.size}, reachable=${rtt.values.count { it != null }}")
+        save(context, pool, reload)
+    }
+
+    private suspend fun save(context: Context, candidates: List<ArtCore.Node>, reload: Boolean) {
+        val preferences = prefs(context)
+        val directRussian = isDirectRussian(context)
+        var pool = candidates
+        var config = ArtCore.buildConfig(pool, directRussian, pinnedTag(context))
+        if (runCatching { Libbox.checkConfig(config) }.isFailure) {
+            // One broken public entry must not disable the whole VPN.
+            pool = pool.filter {
+                runCatching { Libbox.checkConfig(ArtCore.buildConfig(listOf(it), directRussian)) }.isSuccess
             }
-        }
-        // Prefer Chrome uTLS variants when a feed publishes the same endpoint
-        // several times. Probe only configurations the bundled core supports.
-        val uniqueLinks = links.sortedBy(::fingerprintRank)
-            .distinctBy { nodeIdentity(it) ?: it }
-            .filter { compileVless(it) != null }
-            .take(320)
-        if (uniqueLinks.isEmpty()) {
-            Log.e(TAG, "No supported VLESS configs parsed: links=${links.size}, feedGroups=${feedResults.count { it.isNotEmpty() }}")
-            error("Не удалось загрузить поддерживаемые VLESS-конфигурации; текущий профиль ART Auto сохранён.")
-        }
-        // TCP reachability does not prove VLESS/TLS/Reality works, and scanning
-        // every feed entry serially in batches delayed first launch by ~9 seconds.
-        // Let sing-box perform the real protocol + HTTPS check on a rotating pool.
-        // Feed groups were already interleaved above, so this preserves source mix.
-        val rotationStart = Math.floorMod(
-            preferences.getInt(KEY_POOL_ROTATION, 0),
-            uniqueLinks.size
-        )
-        val rotatedLinks = uniqueLinks.drop(rotationStart) + uniqueLinks.take(rotationStart)
-        val selectedLinks = rotatedLinks.take(MAX_NODES)
-        val nextRotation = (rotationStart + selectedLinks.size) % uniqueLinks.size
-        Log.i(
-            TAG,
-            "Fast candidate rotation: start=$rotationStart next=$nextRotation " +
-                "selected=${selectedLinks.size} fromSupported=${uniqueLinks.size}; native VLESS/TLS/HTTPS tests enabled"
-        )
-        val serverLabels = JSONObject()
-        val outbounds = selectedLinks.mapNotNull { link ->
-            compileVless(link)?.also { outbound ->
-                serverLabels.put(outbound.getString("tag"), displayNameForLink(link))
-            }
-        }
-        Log.i(TAG, "Server pool prepared: links=${links.size}, uniqueSupported=${uniqueLinks.size}, candidates=${outbounds.size}")
-        if (outbounds.isEmpty()) {
-            if (existing != null) {
-                // A temporary carrier outage or feed change must not destroy the
-                // last-known profile. Keep it selected and let the user retry later.
-                Log.w(TAG, "No supported VLESS candidates; keeping the previous ART Auto profile")
-                return@withContext
-            }
-            error("Не найдено поддерживаемых VLESS-серверов. Существующий профиль не удалён.")
+            require(pool.isNotEmpty()) { "Ни один сервер из списка не принят ядром" }
+            config = ArtCore.buildConfig(pool, directRussian, pinnedTag(context))
+            Libbox.checkConfig(config)
         }
 
-        val nodeTags = JSONArray()
-        outbounds.forEach { nodeTags.put(it.getString("tag")) }
-        val allOutbounds = JSONArray()
-        outbounds.forEach { allOutbounds.put(it) }
-        allOutbounds.put(
-            JSONObject()
-                .put("type", "urltest")
-                .put("tag", "art-auto")
-                .put("outbounds", nodeTags)
-                .put("url", "https://www.gstatic.com/generate_204")
-                .put("interval", "60s")
-                .put("tolerance", 150)
-                .put("interrupt_exist_connections", false)
-        )
-        allOutbounds.put(JSONObject().put("type", "direct").put("tag", "direct"))
+        val labels = JSONObject()
+        pool.forEach { labels.put(it.tag, it.label) }
+        preferences.edit()
+            .putString(KEY_LABELS, labels.toString())
+            .putString(KEY_POOL, JSONArray(pool.map { it.link }).toString())
+            .putInt(KEY_REVISION, PROFILE_REVISION)
+            .apply()
 
-        val config = JSONObject()
-            .put("log", JSONObject().put("level", "info").put("timestamp", true))
-            .put("dns", JSONObject()
-                // Prefer IPv4 for early mobile tunnel probes; keep IPv6 as fallback
-                // for networks and destinations that only support it.
-                .put("strategy", "prefer_ipv4")
-                .put("servers", JSONArray().put(JSONObject().put("type", "local").put("tag", "local")))
-                .put("final", "local"))
-            .put("inbounds", JSONArray().put(
-                JSONObject()
-                    .put("type", "tun")
-                    .put("tag", "tun-in")
-                    .put("interface_name", "arttun0")
-                    .put("address", JSONArray().put("172.19.0.1/30").put("fdfe:dcba:9876::1/126"))
-                    .put("mtu", 1380)
-                    .put("auto_route", true)
-                    .put("strict_route", true)
-            ))
-            .put("outbounds", allOutbounds)
-            .put("route", JSONObject()
-                .put("override_android_vpn", true)
-                .put("rules", JSONArray().put(
-                    JSONObject().put("protocol", "dns").put("action", "hijack-dns")
-                ))
-                .put("final", "art-auto"))
-            .toString()
-
-        // Let the exact bundled sing-box version reject invalid JSON/schema before
-        // saving it as the active profile.
-        Log.i(TAG, "Validating generated sing-box config with ${outbounds.size} VLESS outbounds")
-        Libbox.checkConfig(config)
-        Log.i(TAG, "Generated sing-box config passed native validation")
-
+        val existing = ProfileManager.list().firstOrNull { it.name == PROFILE_NAME }
         val target = existing ?: Profile(name = PROFILE_NAME, typed = TypedProfile())
-        target.name = PROFILE_NAME
+        val file = File(File(context.filesDir, "configs").apply { mkdirs() }, "art-auto.json")
+        val unchanged = existing != null && file.isFile && file.readText() == config
+        if (unchanged) return
+        file.writeText(config)
         target.typed.type = TypedProfile.Type.Local
         target.typed.remoteURL = ""
-        val configFile = if (existing != null && target.typed.path.isNotBlank()) {
-            java.io.File(target.typed.path)
-        } else {
-            val directory = java.io.File(app.filesDir, "configs").apply { mkdirs() }
-            java.io.File(directory, "art-auto.json")
-        }
-        configFile.parentFile?.mkdirs()
-        val configUnchanged = existing != null &&
-            target.typed.path == configFile.absolutePath &&
-            configFile.isFile &&
-            runCatching { configFile.readText() == config }.getOrDefault(false)
-        if (configUnchanged) {
-            persistServerMetadata(preferences, serverLabels, nextRotation)
-            Log.i(TAG, "Server pool config unchanged; skipping profile reload")
-            return@withContext
-        }
-        configFile.writeText(config)
-        target.typed.path = configFile.absolutePath
-
+        target.typed.path = file.absolutePath
         if (existing == null) {
             target.userOrder = ProfileManager.nextOrder()
             ProfileManager.create(target, andSelect = true)
         } else {
             ProfileManager.update(target)
         }
-        Log.i(TAG, "ART Auto profile row saved id=${target.id}, path=${target.typed.path}")
-
-        // ProfileManager.update() deliberately preserves upstream selection.
-        // For ART VPN, the generated ART Auto TUN profile must always be active.
         Settings.selectedProfile = target.id
         Settings.rebuildServiceMode()
-        Log.i(TAG, "ART Auto active profile id=${target.id}, serviceMode=${Settings.serviceMode}")
-        // Make new tag-to-name mappings visible before serviceReload emits the
-        // selected outbound to the Compose group monitor.
-        persistServerMetadata(preferences, serverLabels, nextRotation)
-        reloadRunningService()
-        Log.i(TAG, "Installed ART Auto profile with ${outbounds.size} unique VLESS candidates (from ${links.size} links)")
-        }
+        // Fails harmlessly when the service is not running.
+        if (reload) runCatching { Libbox.newStandaloneCommandClient().serviceReload() }
     }
 
-    private fun persistServerMetadata(
-        preferences: SharedPreferences,
-        labels: JSONObject,
-        nextRotation: Int
-    ) {
-        // Preserve the currently-selected tag while the replacement profile
-        // is loading; merge new names before the command client is notified.
-        val merged = runCatching {
-            JSONObject(preferences.getString(KEY_SERVER_LABELS, null) ?: "{}")
-        }.getOrElse { JSONObject() }
-        val keys = labels.keys()
-        while (keys.hasNext()) {
-            val tag = keys.next()
-            merged.put(tag, labels.optString(tag))
+    @Suppress("DEPRECATION")
+    private fun vpnActive(context: Context): Boolean = runCatching {
+        val manager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        manager.allNetworks.any {
+            manager.getNetworkCapabilities(it)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true
         }
-        preferences.edit()
-            .putString(KEY_SERVER_LABELS, merged.toString())
-            .putLong(KEY_UPDATED, System.currentTimeMillis())
-            .putInt(KEY_PROFILE_REVISION, PROFILE_REVISION)
-            .putInt(KEY_POOL_ROTATION, nextRotation)
-            .apply()
-        Log.i(TAG, "Saved display labels for ${labels.length()} current servers before service reload")
-    }
+    }.getOrDefault(false)
 
-    private fun reloadRunningService() {
-        runCatching {
-            Libbox.newStandaloneCommandClient().serviceReload()
-        }.onSuccess {
-            Log.i(TAG, "Reloaded the active service with the ART Auto profile")
-        }.onFailure {
-            // On a cold start there is no command server yet; the next Connect
-            // starts the selected profile directly.
-            Log.d(TAG, "No running service to reload: ${it.message}")
-        }
-    }
-
-    private suspend fun fetchFirstValid(mirrors: List<String>, network: Network): List<String> = coroutineScope {
-        val found = CompletableDeferred<List<String>>()
-        val jobs = mirrors.map { source ->
-            async {
-                val body = runCatching { fetch(source, network) }.onFailure {
-                    Log.d(TAG, "Feed mirror failed: ${URI(source).host}: ${it.message}")
-                }.getOrNull() ?: return@async
-                val parsed = Regex("""(?i)vless://[^\s"'<>]+""")
-                    .findAll(body.replace("&amp;", "&"))
-                    .map { it.value.trimEnd(',', ';', ')', ']', '.') }
-                    .filter { compileVless(it) != null }
-                    .toList()
-                if (parsed.isNotEmpty()) found.complete(parsed)
+    private fun physicalNetwork(context: Context): Network? {
+        val manager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        @Suppress("DEPRECATION")
+        return runCatching {
+            val usable: (Network) -> Boolean = { network ->
+                manager.getNetworkCapabilities(network)?.let {
+                    it.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                        !it.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+                } == true
             }
-        }
-        val winner = withTimeoutOrNull(12_000L) { found.await() }.orEmpty()
-        jobs.forEach { it.cancel() }
-        if (winner.isEmpty()) Log.w(TAG, "No VLESS configurations received from any feed mirror")
-        winner
+            manager.activeNetwork?.takeIf(usable) ?: manager.allNetworks.firstOrNull(usable)
+        }.getOrNull()
     }
 
-    private fun fetch(source: String, network: Network): String {
-        // Downloads must use the physical network, not a previously running VPN.
-        val connection = (network.openConnection(URL(source)) as HttpURLConnection).apply {
-            connectTimeout = 3500
-            readTimeout = 4500
-            instanceFollowRedirects = true
-            setRequestProperty("User-Agent", "ART-VPN-Android/1.0")
-            setRequestProperty("Accept", "text/plain,*/*")
-        }
-        try {
-            val length = connection.contentLengthLong
-            require(length < 0 || length <= MAX_BODY) { "Feed too large" }
-            return connection.inputStream.use { input ->
-                val output = java.io.ByteArrayOutputStream()
-                val buffer = ByteArray(8192)
-                var total = 0
-                while (true) {
-                    val count = input.read(buffer)
-                    if (count < 0) break
-                    total += count
-                    require(total <= MAX_BODY) { "Feed too large" }
-                    output.write(buffer, 0, count)
+    private suspend fun loadFeeds(context: Context, network: Network?, download: Boolean): List<ArtCore.Node> =
+        coroutineScope {
+            val cache = File(context.filesDir, "art-feeds").apply { mkdirs() }
+            ArtCore.SOURCES.map { source ->
+                async(Dispatchers.IO) {
+                    val cached = File(cache, "${source.id}.txt")
+                    var body: String? = null
+                    if (download) {
+                        body = withTimeoutOrNull(9_000L) {
+                            source.mirrors.firstNotNullOfOrNull { url ->
+                                ensureActive()
+                                runCatching { fetch(url, network) }.getOrNull()
+                                    ?.takeIf { ArtCore.parseFeed(it, source.tier).isNotEmpty() }
+                            }
+                        }
+                        body?.let { cached.writeText(it) }
+                    }
+                    if (body == null && cached.isFile) body = cached.readText()
+                    if (body == null) {
+                        body = runCatching {
+                            context.assets.open("art-seed/${source.id}.txt").use { readLimited(it) }
+                        }.getOrNull()
+                    }
+                    body?.let { ArtCore.parseFeed(it, source.tier) }.orEmpty()
                 }
-                output.toString(Charsets.UTF_8.name())
-            }
+            }.awaitAll().flatten()
+        }
+
+    private fun fetch(url: String, network: Network?): String {
+        fun read(connection: HttpURLConnection): String = try {
+            connection.connectTimeout = 3_000
+            connection.readTimeout = 4_000
+            connection.setRequestProperty("User-Agent", "ART-VPN-Android/1.0")
+            require(connection.responseCode == 200) { "HTTP ${connection.responseCode}" }
+            connection.inputStream.use { readLimited(it) }
         } finally {
             connection.disconnect()
         }
-    }
-    private fun fingerprintRank(link: String): Int = runCatching {
-        when (query(URI(link.trim()).rawQuery.orEmpty())["fp"].orEmpty().lowercase()) {
-            "", "chrome" -> 0
-            "edge" -> 1
-            "firefox" -> 2
-            "safari" -> 3
-            "android" -> 4
-            else -> 5
+        // Binding to the physical network can be refused while a VPN is up.
+        if (network != null) {
+            runCatching { return read(network.openConnection(URL(url)) as HttpURLConnection) }
         }
-    }.getOrDefault(10)
-
-    private fun nodeIdentity(link: String): String? = runCatching {
-        val uri = URI(link.trim())
-        val uuid = uri.userInfo ?: error("missing uuid")
-        val host = uri.host?.lowercase() ?: error("missing host")
-        val port = uri.port
-        require(port in 1..65535)
-        val params = query(uri.rawQuery.orEmpty())
-        val transport = params["type"].orEmpty().lowercase().let {
-            if (it == "tcp" || it == "raw") "" else it
-        }
-        listOf(
-            uuid.lowercase(), host, port.toString(),
-            params["security"].orEmpty().lowercase().let { if (it == "none") "" else it },
-            transport, params["flow"].orEmpty(),
-            params["sni"].orEmpty().lowercase(), params["pbk"].orEmpty(),
-            params["sid"].orEmpty().lowercase(), params["alpn"].orEmpty().lowercase(),
-            params["host"].orEmpty().lowercase(), params["path"].orEmpty(),
-            (params["serviceName"] ?: params["service_name"]).orEmpty(),
-            params["insecure"].orEmpty(), params["allowInsecure"].orEmpty()
-        ).joinToString("\u001f")
-    }.getOrNull()
-
-    fun serverDisplayName(context: Context, tag: String): String? = runCatching {
-        val raw = context.applicationContext
-            .getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .getString(KEY_SERVER_LABELS, null)
-            ?: return@runCatching null
-        JSONObject(raw).optString(tag).takeIf { it.isNotBlank() }
-    }.getOrNull()
-
-    private fun displayNameForLink(link: String): String {
-        val uri = URI(link.trim())
-        val remark = uri.rawFragment
-            ?.let(::decode)
-            ?.replace(Regex("\\s+"), " ")
-            ?.trim()
-        return remark?.takeIf { it.isNotBlank() }?.take(48)
-            ?: uri.host.orEmpty().take(48).ifBlank { "Unknown server" }
+        return read(URL(url).openConnection() as HttpURLConnection)
     }
 
-    private fun compileVless(link: String): JSONObject? = runCatching {
-        val uri = URI(link.trim())
-        require(uri.scheme.equals("vless", true))
-        val uuid = uri.userInfo ?: error("missing uuid")
-        require(uuidPattern.matches(uuid))
-        val host = uri.host ?: error("missing host")
-        val port = uri.port
-        require(port in 1..65535)
-        val params = query(uri.rawQuery.orEmpty())
-        val security = params["security"].orEmpty().lowercase()
-        require(security in setOf("", "none", "tls", "reality"))
-        // Several VLESS subscriptions use "raw" for ordinary TCP transport.
-        // sing-box represents that as its default transport (no transport block).
-        val transportType = params["type"].orEmpty().lowercase().let {
-            if (it == "raw") "tcp" else it
+    private fun readLimited(input: InputStream): String {
+        val output = ByteArrayOutputStream()
+        val buffer = ByteArray(8192)
+        while (true) {
+            val count = input.read(buffer)
+            if (count < 0) break
+            require(output.size() + count <= MAX_BODY) { "Feed too large" }
+            output.write(buffer, 0, count)
         }
-        require(transportType in setOf("", "tcp", "ws", "grpc", "http", "httpupgrade"))
-        val flow = params["flow"].orEmpty()
-        require(flow.isBlank() || flow == "xtls-rprx-vision")
-        if (flow.isNotBlank()) require(security == "tls" || security == "reality")
-
-        val identity = nodeIdentity(link) ?: error("invalid node identity")
-        val tag = "art-" + sha256(identity).take(16)
-        val outbound = JSONObject()
-            .put("type", "vless")
-            .put("tag", tag)
-            .put("server", host)
-            .put("server_port", port)
-            .put("uuid", uuid)
-            .put("packet_encoding", "xudp")
-            .put("domain_resolver", "local")
-        if (flow.isNotBlank()) outbound.put("flow", flow)
-
-        if (security == "tls" || security == "reality") {
-            val tls = JSONObject().put("enabled", true)
-            params["sni"]?.takeIf { it.isNotBlank() }?.let { tls.put("server_name", it) }
-            val fingerprint = (params["fp"]?.takeIf { it.isNotBlank() } ?: "chrome").lowercase()
-            require(fingerprint in supportedFingerprints)
-            tls.put("utls", JSONObject().put("enabled", true).put("fingerprint", fingerprint))
-            params["alpn"]?.takeIf { it.isNotBlank() }?.let {
-                tls.put("alpn", JSONArray(it.split(",").map(String::trim).filter(String::isNotBlank)))
-            }
-            if (security == "reality") {
-                val key = params["pbk"] ?: error("Reality pbk missing")
-                tls.put("reality", JSONObject().put("enabled", true).put("public_key", key)
-                    .put("short_id", params["sid"].orEmpty()))
-            }
-            if (params["allowInsecure"] == "1" || params["insecure"] == "1") tls.put("insecure", true)
-            outbound.put("tls", tls)
-        }
-
-        when (transportType) {
-            "", "tcp" -> Unit
-            "ws" -> {
-                val transport = JSONObject().put("type", "ws").put("path", transportPath(params["path"]))
-                params["host"]?.takeIf { it.isNotBlank() }?.let { transport.put("headers", JSONObject().put("Host", it)) }
-                outbound.put("transport", transport)
-            }
-            "grpc" -> {
-                val transport = JSONObject().put("type", "grpc")
-                (params["serviceName"] ?: params["service_name"])?.takeIf { it.isNotBlank() }
-                    ?.let { transport.put("service_name", it) }
-                outbound.put("transport", transport)
-            }
-            "http" -> {
-                val transport = JSONObject().put("type", "http").put("path", transportPath(params["path"]))
-                params["host"]?.takeIf { it.isNotBlank() }?.let { transport.put("host", JSONArray().put(it)) }
-                outbound.put("transport", transport)
-            }
-            "httpupgrade" -> {
-                val transport = JSONObject().put("type", "httpupgrade").put("path", transportPath(params["path"]))
-                params["host"]?.takeIf { it.isNotBlank() }?.let { transport.put("headers", JSONObject().put("Host", it)) }
-                outbound.put("transport", transport)
-            }
-        }
-        outbound
-    }.getOrNull()
-
-    // The VLESS query parser has already URL-decoded this value. Re-encode it as a URI path
-    // before handing it to sing-box; otherwise literal '%' sequences such as '%..' make
-    // the entire generated profile fail native validation.
-    private fun transportPath(value: String?): String {
-        val path = value?.takeIf { it.isNotBlank() } ?: "/"
-        val safePath = path.filterNot { it.isISOControl() }
-        return URI(null, null, safePath, null).rawPath ?: "/"
+        return output.toString("UTF-8")
     }
 
-    private fun query(raw: String): Map<String, String> = raw.split("&")
-        .filter { it.isNotBlank() }
-        .associate { part ->
-            decode(part.substringBefore("=")) to decode(part.substringAfter("=", ""))
+    /**
+     * Parallel TCP handshake with every server. Under mobile whitelists this
+     * removes all blocked addresses in seconds; sing-box then checks real HTTPS.
+     */
+    private suspend fun probe(nodes: List<ArtCore.Node>, network: Network?): Map<String, Long?> {
+        val result = ConcurrentHashMap<String, Long>()
+        val gate = Semaphore(64)
+        withTimeoutOrNull(9_000L) {
+            coroutineScope {
+                // Whitelist servers first, so they are measured even if time runs out.
+                nodes.filter { it.tcp }.sortedBy { it.tier }.map { node ->
+                    async(Dispatchers.IO) {
+                        gate.withPermit {
+                            connectTime(node, network)?.let { result[node.tag] = it }
+                        }
+                    }
+                }.awaitAll()
+            }
         }
+        return nodes.associate { it.tag to result[it.tag] }
+    }
 
-    private fun decode(value: String): String =
-        URLDecoder.decode(value.replace("+", "%2B"), StandardCharsets.UTF_8)
-
-    private fun sha256(value: String): String =
-        MessageDigest.getInstance("SHA-256").digest(value.toByteArray())
-            .joinToString("") { "%02x".format(it) }
+    private fun connectTime(node: ArtCore.Node, network: Network?): Long? = runCatching {
+        Socket().use { socket ->
+            // Without binding, a running TUN would accept every handshake locally and
+            // make dead servers look instant; if binding fails, report "unknown".
+            checkNotNull(network).bindSocket(socket)
+            val start = System.nanoTime()
+            socket.connect(InetSocketAddress(node.host, node.port), 1_800)
+            (System.nanoTime() - start) / 1_000_000
+        }
+    }.getOrNull()
 }

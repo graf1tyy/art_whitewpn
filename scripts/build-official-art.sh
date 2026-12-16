@@ -17,6 +17,7 @@ git -C "$UPSTREAM_DIR" checkout --detach "$UPSTREAM_COMMIT"
 python3 - "$UPSTREAM_DIR" "$ROOT" <<'PY'
 from pathlib import Path
 import os, re, sys
+import json
 
 up = Path(sys.argv[1])
 art = Path(sys.argv[2])
@@ -32,8 +33,9 @@ telemetry_endpoint = os.environ.get("ART_TELEMETRY_ENDPOINT", "")
 telemetry_anon_key = os.environ.get("ART_SUPABASE_ANON_KEY", "")
 
 def gradle_string_literal(value: str) -> str:
-    escaped = value.replace("\\", "\\\\").replace('"', '\\"')
-    return '"' + escaped + '"'
+    """A Kotlin string whose content is a quoted Java literal, as buildConfigField expects."""
+    java = json.dumps(value)
+    return json.dumps(java).replace("$", "\\$")
 
 build_config_fields = (
     '\n        buildConfigField("int", "ART_RELEASE_NUMBER", System.getenv("GITHUB_RUN_NUMBER") ?: "235")'
@@ -119,6 +121,7 @@ dest.mkdir(parents=True, exist_ok=True)
 (dest / "ArtAutoProfileWorker.kt").write_bytes((art / "upstream-overlay/ArtAutoProfileWorker.kt").read_bytes())
 (dest / "ArtReleaseUpdater.kt").write_bytes((art / "upstream-overlay/ArtReleaseUpdater.kt").read_bytes())
 (dest / "ArtTelemetry.kt").write_bytes((art / "upstream-overlay/ArtTelemetry.kt").read_bytes())
+(dest / "ArtCore.kt").write_bytes((art / "upstream-overlay/ArtCore.kt").read_bytes())
 
 application = up / "app/src/main/java/io/nekohasekai/sfa/Application.kt"
 a = application.read_text()
@@ -206,18 +209,6 @@ simple_content = """        val scaffoldContent: @Composable (PaddingValues) -> 
                 modifier = Modifier.fillMaxSize().padding(paddingValues),
                 onConnect = { startService() },
                 onDisconnect = { dashboardViewModel.toggleService() },
-                onRetry = {
-                    lifecycleScope.launch(Dispatchers.IO) {
-                        runCatching {
-                            io.nekohasekai.sfa.artvpn.ArtAutoProfileManager.installOrRefresh(
-                                this@MainActivity,
-                                force = true
-                            )
-                        }.onFailure {
-                            Log.w("ART VPN", "Manual server search failed: ${it.message}", it)
-                        }
-                    }
-                },
             )
         }
 
@@ -250,13 +241,18 @@ PY
 
 mkdir -p "$UPSTREAM_DIR/app/libs"
 test -s "$UPSTREAM_DIR/app/libs/libbox.aar" || {
-  echo "Patched libbox.aar is missing. Run scripts/build-libbox-art.sh first." >&2
+  echo "libbox.aar is missing. Run scripts/build-libbox-art.sh first." >&2
   exit 1
 }
 test -s "$UPSTREAM_DIR/app/libs/libbox-legacy.aar" || {
-  echo "Patched libbox-legacy.aar is missing. Run scripts/build-libbox-art.sh first." >&2
+  echo "libbox-legacy.aar is missing. Run scripts/build-libbox-art.sh first." >&2
   exit 1
 }
+
+# Snapshot of the server lists inside the APK: the first launch must work even
+# when the phone cannot reach the list hosts (mobile whitelists).
+echo "Bundling a snapshot of the server lists..."
+python3 "$ROOT/scripts/fetch-seed.py" "$ROOT/upstream-overlay/ArtCore.kt" "$UPSTREAM_DIR/app/src/main/assets/art-seed"
 
 cd "$UPSTREAM_DIR"
 echo "Starting official ART Android APK build (20-minute hard limit)..."

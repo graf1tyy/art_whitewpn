@@ -39,6 +39,15 @@ jobs:
       - name: Validate source, update flow, VPN refresh and release gates
         run: python3 art/scripts/preflight-art.py
 
+      - name: Test link parsing and generated configs against the real sing-box
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -q && sudo apt-get install -y -q libandroid-json-org-java
+          curl -fsSL https://github.com/SagerNet/sing-box/releases/download/v1.14.4/sing-box-1.14.4-linux-amd64.tar.gz | tar xz -C "$RUNNER_TEMP"
+          python3 art/scripts/fetch-seed.py art/upstream-overlay/ArtCore.kt "$RUNNER_TEMP/seed"
+          bash art/scripts/test-core.sh "$RUNNER_TEMP/sing-box-1.14.4-linux-amd64/sing-box" /usr/share/java/json-android.jar "$RUNNER_TEMP"/seed/*.txt
+
   build:
     needs: preflight
     runs-on: ubuntu-latest
@@ -92,13 +101,6 @@ jobs:
       - name: Build patched sing-box Android engine
         shell: bash
         run: bash art/scripts/build-libbox-art.sh "$GITHUB_WORKSPACE/upstream"
-
-      - name: Build Linux sing-box probe binary
-        working-directory: art/.sing-box-v1.14.4
-        run: go build -tags with_utls -trimpath -o "$RUNNER_TEMP/sing-box-probe" ./cmd/sing-box
-
-      - name: Verify VLESS/TLS/Reality and real HTTPS before APK build
-        run: python3 art/scripts/probe-vless.py "$RUNNER_TEMP/sing-box-probe"
 
       - name: Set up Java 21 for Android app
         uses: actions/setup-java@v4
@@ -168,6 +170,8 @@ jobs:
         run: bash art/scripts/build-official-art.sh "$GITHUB_WORKSPACE/upstream"
 
       - name: Verify APK keeps the Build 237 signing certificate
+        # Pull requests are signed with a disposable key.
+        if: github.event_name != 'pull_request'
         shell: bash
         run: |
           set -euo pipefail
@@ -228,6 +232,9 @@ jobs:
           retention-days: 7
 
       - name: Upload APK artifact
+        # Keep the built APK for manual testing even if the emulator check fails
+        # (it depends on public servers). Releases stay gated on that check.
+        if: success() || failure()
         uses: actions/upload-artifact@v4
         with:
           name: ART-VPN-arm64
