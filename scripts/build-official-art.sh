@@ -17,6 +17,7 @@ git -C "$UPSTREAM_DIR" checkout --detach "$UPSTREAM_COMMIT"
 python3 - "$UPSTREAM_DIR" "$ROOT" <<'PY'
 from pathlib import Path
 import os, re, sys
+import json
 
 up = Path(sys.argv[1])
 art = Path(sys.argv[2])
@@ -32,8 +33,9 @@ telemetry_endpoint = os.environ.get("ART_TELEMETRY_ENDPOINT", "")
 telemetry_anon_key = os.environ.get("ART_SUPABASE_ANON_KEY", "")
 
 def gradle_string_literal(value: str) -> str:
-    escaped = value.replace("\\", "\\\\").replace('"', '\\"')
-    return '"' + escaped + '"'
+    """A Kotlin string whose content is a quoted Java literal, as buildConfigField expects."""
+    java = json.dumps(value)
+    return json.dumps(java).replace("$", "\\$")
 
 build_config_fields = (
     '\n        buildConfigField("int", "ART_RELEASE_NUMBER", System.getenv("GITHUB_RUN_NUMBER") ?: "235")'
