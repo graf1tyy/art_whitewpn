@@ -278,15 +278,18 @@ object ArtCore {
         }
         outbounds.put(
             JSONObject().put("type", "urltest").put("tag", AUTO_TAG).put("outbounds", tags)
-                .put("url", HEALTH_URL).put("interval", "90s").put("tolerance", 150)
-                .put("interrupt_exist_connections", false),
+                // Sticky: another server must be 3 s faster to take over, so in practice
+                // the choice changes only when the current one fails. Then old connections
+                // are cut so apps reconnect at once.
+                .put("url", HEALTH_URL).put("interval", "3m").put("tolerance", 3000)
+                .put("interrupt_exist_connections", true),
         )
         val choices = JSONArray().put(AUTO_TAG)
         nodes.forEach { choices.put(it.tag) }
         outbounds.put(
             JSONObject().put("type", "selector").put("tag", SELECT_TAG).put("outbounds", choices)
                 .put("default", pinned?.takeIf { p -> nodes.any { it.tag == p } } ?: AUTO_TAG)
-                .put("interrupt_exist_connections", true),
+                .put("interrupt_exist_connections", false),
         )
         outbounds.put(JSONObject().put("type", "direct").put("tag", "direct"))
 

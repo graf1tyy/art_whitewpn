@@ -47,7 +47,7 @@ object ArtAutoProfileManager {
     private const val KEY_KNOWN_GOOD = "known_good"
     private const val KEY_DIRECT_RU = "direct_russian"
     private const val KEY_PINNED = "pinned_tag"
-    private const val PROFILE_REVISION = 30
+    private const val PROFILE_REVISION = 31
     private const val REFRESH_INTERVAL = 30L * 60 * 1000
     private const val POOL_SIZE = 40
     private const val MAX_BODY = 4 * 1024 * 1024
