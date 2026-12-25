@@ -4,6 +4,7 @@ from pathlib import Path
 import py_compile
 import re
 import subprocess
+import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -44,5 +45,20 @@ for script in (ROOT / "scripts").glob("*.sh"):
     subprocess.run(["bash", "-n", str(script)], check=True)
 for script in (ROOT / "scripts").glob("*.py"):
     py_compile.compile(str(script), cfile=f"/tmp/{script.stem}.pyc", doraise=True)
+
+subprocess.run(
+    [
+        sys.executable,
+        "-m",
+        "unittest",
+        "discover",
+        "-s",
+        str(ROOT / "tests"),
+        "-p",
+        "test_*.py",
+    ],
+    cwd=ROOT,
+    check=True,
+)
 
 print("PRE-FLIGHT PASSED")
