@@ -16,6 +16,11 @@ object ArtCore {
     const val AUTO_TAG = "art-auto"
     const val SELECT_TAG = "art-select"
     const val HEALTH_URL = "https://www.gstatic.com/generate_204"
+    const val REMOTE_DNS_SERVER_NAME = "cloudflare-dns.com"
+    const val PROBE_TIMEOUT_MS = 9_000L
+    const val PROBE_CONNECT_TIMEOUT_MS = 1_800
+    const val PROBE_PARALLELISM = 64
+    const val PROBE_TARGET_LIMIT = 256
 
     /** Feed lists. Tier 0 are whitelist-bypass lists, tier 1 are general ones. */
     class Source(val id: String, val tier: Int, val mirrors: List<String>)
@@ -47,6 +52,7 @@ object ArtCore {
         zieng("wl-lite", "vless_lite.txt"),
         Source("ru-sni", 1, github("kort0881", "vpn-vless-configs-russia", "data/githubmirror/ru-sni/vless.txt")),
         Source("collector", 1, github("mehrtat", "vless-collector", "vless.txt")),
+        Source("rjsxrd", 0, github("whoahaow", "rjsxrd", "githubmirror/bypass/bypass-1.txt")),
     )
 
     class Node(
@@ -59,6 +65,14 @@ object ArtCore {
         val outbound: JSONObject,
         val label: String,
         var tier: Int = 1,
+    )
+
+    /** One TCP probe shared by all profiles that use the same host:port. */
+    class ProbeTarget(
+        val host: String,
+        val port: Int,
+        val tier: Int,
+        val tags: List<String>,
     )
 
     private val uuidPattern =
@@ -233,6 +247,24 @@ object ArtCore {
     fun dedupe(nodes: List<Node>): List<Node> = nodes.sortedBy { it.tier }.distinctBy { it.tag }
 
     /**
+     * Build a bounded probe queue with one entry per normalized TCP host:port.
+     * Whitelist (tier 0) endpoints are kept ahead of general sources.
+     */
+    fun probeTargets(nodes: List<Node>, limit: Int = PROBE_TARGET_LIMIT): List<ProbeTarget> {
+        require(limit >= 0) { "negative probe target limit" }
+        return nodes.asSequence()
+            .filter { it.tcp }
+            .groupBy { it.host.lowercase(Locale.ROOT) to it.port }
+            .values
+            .map { matches ->
+                val first = matches.first()
+                ProbeTarget(first.host, first.port, matches.minOf { it.tier }, matches.map { it.tag })
+            }
+            .sortedBy { it.tier }
+            .take(limit)
+    }
+
+    /**
      * Orders candidates: servers that worked before, then reachable whitelist
      * servers, then reachable general ones; faster TCP handshake first.
      * [rtt] maps tag to milliseconds, null meaning unreachable.
@@ -299,7 +331,12 @@ object ArtCore {
             .put(
                 "servers",
                 JSONArray()
-                    .put(JSONObject().put("type", "https").put("tag", "remote").put("server", "1.1.1.1").put("detour", SELECT_TAG))
+                    .put(
+                        JSONObject().put("type", "https").put("tag", "remote")
+                            .put("server", "1.1.1.1")
+                            .put("tls", JSONObject().put("enabled", true).put("server_name", REMOTE_DNS_SERVER_NAME))
+                            .put("detour", SELECT_TAG),
+                    )
                     .put(JSONObject().put("type", "local").put("tag", "local")),
             )
             .put("final", "remote")
