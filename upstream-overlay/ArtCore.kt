@@ -45,6 +45,7 @@ object ArtCore {
         igareck("wl-sni", "WHITE-SNI-RU-all.txt"),
         zieng("wl-universal", "vless_universal.txt"),
         zieng("wl-lite", "vless_lite.txt"),
+        Source("wl-rjsxrd", 0, github("whoahaow", "rjsxrd", "githubmirror/bypass/bypass-1.txt")),
         Source("ru-sni", 1, github("kort0881", "vpn-vless-configs-russia", "data/githubmirror/ru-sni/vless.txt")),
         Source("collector", 1, github("mehrtat", "vless-collector", "vless.txt")),
     )
