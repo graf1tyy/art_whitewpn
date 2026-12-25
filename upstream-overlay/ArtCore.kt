@@ -224,7 +224,10 @@ object ArtCore {
         ).forEach { (from, to) -> extra.optString(from).takeIf { it.isNotBlank() }?.let { value.put(to, it) } }
         extra.optJSONObject("headers")?.let { headers ->
             val clean = JSONObject()
-            headers.keys().forEach { if (!it.equals("host", true)) clean.put(it, headers.getString(it)) }
+            headers.keys().forEach { key ->
+                val name = key.toString()
+                if (!name.equals("host", ignoreCase = true)) clean.put(name, headers.getString(name))
+            }
             value.put("headers", clean)
         }
         extra.optJSONObject("xmux")?.let { xmux ->
