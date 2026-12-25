@@ -225,24 +225,50 @@ object ArtAutoProfileManager {
             ArtCore.SOURCES.map { source ->
                 async(Dispatchers.IO) {
                     val cached = File(cache, "${source.id}.txt")
-                    var body: String? = null
+                    var nodes = emptyList<ArtCore.Node>()
                     if (download) {
-                        body = withTimeoutOrNull(9_000L) {
-                            source.mirrors.firstNotNullOfOrNull { url ->
+                        val response = withTimeoutOrNull(9_000L) {
+                            var successfulResponse: String? = null
+                            for (url in source.mirrors) {
                                 ensureActive()
-                                runCatching { fetch(url, network) }.getOrNull()
-                                    ?.takeIf { ArtCore.parseFeed(it, source.tier).isNotEmpty() }
+                                try {
+                                    // Move to another mirror only after a transport/HTTP failure.
+                                    successfulResponse = fetch(url, network)
+                                    break
+                                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                                    throw cancelled
+                                } catch (error: Exception) {
+                                    Log.d(TAG, "Feed ${source.id} mirror failed: ${error.message}")
+                                }
+                            }
+                            successfulResponse
+                        }
+                        if (response != null) {
+                            nodes = ArtCore.parseFeed(response, source.tier)
+                            if (nodes.isNotEmpty()) {
+                                runCatching { cached.writeText(response) }
+                                    .onFailure { Log.w(TAG, "Unable to cache feed ${source.id}", it) }
+                            } else {
+                                // A 200 response with no supported links is authoritative for this fetch.
+                                // Do not waste time on mirrors or overwrite a working cache/seed.
+                                Log.w(TAG, "Feed ${source.id} is empty or unsupported; using cache/seed")
                             }
                         }
-                        body?.let { cached.writeText(it) }
                     }
-                    if (body == null && cached.isFile) body = cached.readText()
-                    if (body == null) {
-                        body = runCatching {
+                    if (nodes.isEmpty() && cached.isFile) {
+                        val cachedBody = runCatching { cached.readText() }.getOrNull()
+                        if (cachedBody != null) {
+                            nodes = ArtCore.parseFeed(cachedBody, source.tier)
+                            if (nodes.isEmpty()) Log.w(TAG, "Cached feed ${source.id} has no supported servers")
+                        }
+                    }
+                    if (nodes.isEmpty()) {
+                        val bundled = runCatching {
                             context.assets.open("art-seed/${source.id}.txt").use { readLimited(it) }
                         }.getOrNull()
+                        if (bundled != null) nodes = ArtCore.parseFeed(bundled, source.tier)
                     }
-                    body?.let { ArtCore.parseFeed(it, source.tier) }.orEmpty()
+                    nodes
                 }
             }.awaitAll().flatten()
         }
@@ -282,29 +308,36 @@ object ArtAutoProfileManager {
      */
     private suspend fun probe(nodes: List<ArtCore.Node>, network: Network?): Map<String, Long?> {
         val result = ConcurrentHashMap<String, Long>()
-        val gate = Semaphore(64)
-        withTimeoutOrNull(9_000L) {
+        val gate = Semaphore(ArtCore.PROBE_PARALLELISM)
+        // The 256-target cap bounds task/socket fan-out; at 64 concurrent sockets and
+        // an 1.8 s connect timeout, the nominal socket budget is four waves (7.2 s).
+        val targets = ArtCore.probeTargets(nodes)
+        withTimeoutOrNull(ArtCore.PROBE_TIMEOUT_MS) {
             coroutineScope {
-                // Whitelist servers first, so they are measured even if time runs out.
-                nodes.filter { it.tcp }.sortedBy { it.tier }.map { node ->
+                targets.map { target ->
                     async(Dispatchers.IO) {
                         gate.withPermit {
-                            connectTime(node, network)?.let { result[node.tag] = it }
+                            connectTime(target.host, target.port, network)?.let { latency ->
+                                target.tags.forEach { tag -> result[tag] = latency }
+                            }
                         }
                     }
                 }.awaitAll()
             }
         }
+        Log.i(TAG, "Probed ${targets.size} unique TCP endpoints from ${nodes.count { it.tcp }} profiles")
         return nodes.associate { it.tag to result[it.tag] }
     }
 
-    private fun connectTime(node: ArtCore.Node, network: Network?): Long? = runCatching {
+    private fun connectTime(host: String, port: Int, network: Network?): Long? = runCatching {
+        val physical = checkNotNull(network)
+        // Resolve on the same physical network as the probe; never send host DNS
+        // through a different default network or the VPN tunnel.
+        val address = physical.getByName(host)
         Socket().use { socket ->
-            // Without binding, a running TUN would accept every handshake locally and
-            // make dead servers look instant; if binding fails, report "unknown".
-            checkNotNull(network).bindSocket(socket)
+            physical.bindSocket(socket)
             val start = System.nanoTime()
-            socket.connect(InetSocketAddress(node.host, node.port), 1_800)
+            socket.connect(InetSocketAddress(address, port), ArtCore.PROBE_CONNECT_TIMEOUT_MS)
             (System.nanoTime() - start) / 1_000_000
         }
     }.getOrNull()
