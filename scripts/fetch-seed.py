@@ -11,7 +11,7 @@ out.mkdir(parents=True, exist_ok=True)
 sources = [(i, "igareck/vpn-configs-for-russia", f) for i, f in re.findall(r'igareck\("([\w-]+)", "([^"]+)"\)', core)]
 sources += [(i, "zieng2/wl", f) for i, f in re.findall(r'zieng\("([\w-]+)", "([^"]+)"\)', core)]
 sources += [(i, f"{o}/{r}", f) for i, o, r, f in
-            re.findall(r'Source\("([\w-]+)", 1, github\("([^"]+)", "([^"]+)", "([^"]+)"\)\)', core)]
+            re.findall(r'Source\("([\w-]+)", [01], github\("([^"]+)", "([^"]+)", "([^"]+)"\)\)', core)]
 
 total = 0
 for name, repo, path in sources:
@@ -25,5 +25,5 @@ for name, repo, path in sources:
     total += body.count(b"://")
     print(f"{name}: {len(body)} bytes")
 
-if len(sources) < 8 or total < 50:
+if len(sources) < 9 or total < 50:
     raise SystemExit(f"Server list snapshot is too small: {len(sources)} sources, {total} links")

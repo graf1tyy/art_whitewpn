@@ -227,13 +227,20 @@ object ArtAutoProfileManager {
                     val cached = File(cache, "${source.id}.txt")
                     var body: String? = null
                     if (download) {
-                        body = withTimeoutOrNull(9_000L) {
+                        // A valid list may be empty or hold only unsupported servers. Its
+                        // mirrors carry the same file, so do not try them all in that case.
+                        val fetched = withTimeoutOrNull(9_000L) {
                             source.mirrors.firstNotNullOfOrNull { url ->
                                 ensureActive()
-                                runCatching { fetch(url, network) }.getOrNull()
-                                    ?.takeIf { ArtCore.parseFeed(it, source.tier).isNotEmpty() }
+                                runCatching { fetch(url, network) }.getOrNull()?.takeIf { text ->
+                                    val start = text.trimStart()
+                                    !start.startsWith("<") && (start.startsWith("#") || "://" in start ||
+                                        ArtCore.parseFeed(text, source.tier).isNotEmpty())
+                                }
                             }
                         }
+                        // Only a usable list replaces the cached one.
+                        body = fetched?.takeIf { ArtCore.parseFeed(it, source.tier).isNotEmpty() }
                         body?.let { cached.writeText(it) }
                     }
                     if (body == null && cached.isFile) body = cached.readText()
@@ -286,10 +293,13 @@ object ArtAutoProfileManager {
         withTimeoutOrNull(9_000L) {
             coroutineScope {
                 // Whitelist servers first, so they are measured even if time runs out.
-                nodes.filter { it.tcp }.sortedBy { it.tier }.map { node ->
+                // Many links share one address: connect to each address only once.
+                nodes.filter { it.tcp }.sortedBy { it.tier }.groupBy { it.host to it.port }.values.map { same ->
                     async(Dispatchers.IO) {
                         gate.withPermit {
-                            connectTime(node, network)?.let { result[node.tag] = it }
+                            connectTime(same.first(), network)?.let { time ->
+                                same.forEach { result[it.tag] = time }
+                            }
                         }
                     }
                 }.awaitAll()
