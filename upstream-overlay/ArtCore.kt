@@ -16,6 +16,7 @@ object ArtCore {
     const val AUTO_TAG = "art-auto"
     const val SELECT_TAG = "art-select"
     const val HEALTH_URL = "https://www.gstatic.com/generate_204"
+    const val REMOTE_DNS_SERVER_NAME = "cloudflare-dns.com"
     const val PROBE_TIMEOUT_MS = 9_000L
     const val PROBE_CONNECT_TIMEOUT_MS = 1_800
     const val PROBE_PARALLELISM = 64
@@ -330,7 +331,12 @@ object ArtCore {
             .put(
                 "servers",
                 JSONArray()
-                    .put(JSONObject().put("type", "https").put("tag", "remote").put("server", "1.1.1.1").put("detour", SELECT_TAG))
+                    .put(
+                        JSONObject().put("type", "https").put("tag", "remote")
+                            .put("server", "1.1.1.1")
+                            .put("tls", JSONObject().put("enabled", true).put("server_name", REMOTE_DNS_SERVER_NAME))
+                            .put("detour", SELECT_TAG),
+                    )
                     .put(JSONObject().put("type", "local").put("tag", "local")),
             )
             .put("final", "remote")
