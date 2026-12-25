@@ -1,4 +1,5 @@
 import io.nekohasekai.sfa.artvpn.ArtCore
+import org.json.JSONObject
 import java.io.File
 
 /** Usage: CoreTest <out-dir> <feed files...>. Writes configs for `sing-box check`. */
@@ -69,6 +70,17 @@ fun main(args: Array<String>) {
     check(guardedRank.take(8).map { it.tag } == knownTags) {
         "new feed displaced a known-good server: ${guardedRank.take(8).map { it.tag }}"
     }
+
+    // DoH stays pinned to its IP while TLS hostname verification remains enabled.
+    val config = JSONObject(ArtCore.buildConfig(nodes = listOf(good), directRussian = true))
+    val remoteDns = config.getJSONObject("dns").getJSONArray("servers").getJSONObject(0)
+    val remoteDnsTls = remoteDns.getJSONObject("tls")
+    check(remoteDns.getString("server") == "1.1.1.1") { "Cloudflare DoH bootstrap IP changed" }
+    check(remoteDnsTls.optBoolean("enabled")) { "Cloudflare DoH TLS must remain enabled" }
+    check(remoteDnsTls.optString("server_name") == ArtCore.REMOTE_DNS_SERVER_NAME) {
+        "Cloudflare DoH certificate hostname is not configured"
+    }
+    check(!remoteDnsTls.optBoolean("insecure")) { "Cloudflare DoH TLS verification must not be disabled" }
 
     val out = File(args[0]).apply { mkdirs() }
     val nodes = ArtCore.dedupe(args.drop(1).flatMap { ArtCore.parseFeed(File(it).readText(), 0) } + extra + good)
