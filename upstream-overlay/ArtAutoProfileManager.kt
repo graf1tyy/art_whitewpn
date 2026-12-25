@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
+import android.telephony.TelephonyManager
 import android.util.Log
 import io.nekohasekai.libbox.Libbox
 import io.nekohasekai.sfa.database.Profile
@@ -47,7 +48,8 @@ object ArtAutoProfileManager {
     private const val KEY_KNOWN_GOOD = "known_good"
     private const val KEY_DIRECT_RU = "direct_russian"
     private const val KEY_PINNED = "pinned_tag"
-    private const val PROFILE_REVISION = 31
+    private const val KEY_CUSTOM = "custom_source"
+    private const val PROFILE_REVISION = 32
     private const val REFRESH_INTERVAL = 30L * 60 * 1000
     private const val POOL_SIZE = 40
     private const val MAX_BODY = 4 * 1024 * 1024
@@ -63,6 +65,18 @@ object ArtAutoProfileManager {
     fun setPinnedTag(context: Context, tag: String?) =
         prefs(context).edit().putString(KEY_PINNED, tag).apply()
 
+    /** The user's own subscription URL or share link; blank removes it. */
+    fun customSource(context: Context): String = prefs(context).getString(KEY_CUSTOM, "").orEmpty()
+
+    fun setCustomSource(context: Context, value: String) {
+        val text = value.trim()
+        require(text.isEmpty() || text.startsWith("https://") || ArtCore.parseLink(text) != null) {
+            "Нужна ссылка подписки https:// или ключ vless://, trojan://, hysteria2://"
+        }
+        prefs(context).edit().putString(KEY_CUSTOM, text).apply()
+        File(File(context.filesDir, "art-feeds"), "custom.txt").delete()
+    }
+
     fun serverDisplayName(context: Context, tag: String): String? = runCatching {
         JSONObject(prefs(context).getString(KEY_LABELS, "{}")!!).optString(tag).takeIf { it.isNotBlank() }
     }.getOrNull()
@@ -72,10 +86,23 @@ object ArtAutoProfileManager {
         val preferences = prefs(context)
         val pool = storedPool(preferences.getString(KEY_POOL, null))
         val link = pool.firstOrNull { it.tag == tag }?.link ?: return
-        val known = knownGood(preferences.getString(KEY_KNOWN_GOOD, null))
+        val key = knownKey(context, physicalNetwork(context))
+        val known = knownGood(preferences.getString(key, null))
         if (known.firstOrNull()?.link == link) return
         val updated = (listOf(link) + known.map { it.link }).distinct().take(8)
-        preferences.edit().putString(KEY_KNOWN_GOOD, JSONArray(updated).toString()).apply()
+        // The shared list is the fallback for a network seen for the first time.
+        preferences.edit().putString(key, JSONArray(updated).toString())
+            .putString(KEY_KNOWN_GOOD, JSONArray(updated).toString()).apply()
+    }
+
+    /** Wi-Fi and each mobile operator remember their own working servers. */
+    private fun knownKey(context: Context, network: Network?): String {
+        val manager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        val cellular = network != null &&
+            manager.getNetworkCapabilities(network)?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true
+        if (!cellular) return "${KEY_KNOWN_GOOD}_wifi"
+        val telephony = context.getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager
+        return "${KEY_KNOWN_GOOD}_mobile_${telephony?.networkOperator.orEmpty()}"
     }
 
     private fun knownGood(raw: String?): List<ArtCore.Node> = runCatching {
@@ -139,7 +166,11 @@ object ArtAutoProfileManager {
         failed: Set<String>,
         reload: Boolean,
     ) {
-        val known = knownGood(prefs(context).getString(KEY_KNOWN_GOOD, null))
+        val preferences = prefs(context)
+        val known = knownGood(
+            preferences.getString(knownKey(context, network), null)
+                ?: preferences.getString(KEY_KNOWN_GOOD, null),
+        )
         val nodes = ArtCore.dedupe(feeds + known)
         if (nodes.isEmpty()) {
             Log.w(TAG, "No servers in any feed, keeping the current profile")
@@ -222,7 +253,14 @@ object ArtAutoProfileManager {
     private suspend fun loadFeeds(context: Context, network: Network?, download: Boolean): List<ArtCore.Node> =
         coroutineScope {
             val cache = File(context.filesDir, "art-feeds").apply { mkdirs() }
-            ArtCore.SOURCES.map { source ->
+            val own = customSource(context)
+            val ownSources = if (own.startsWith("https://")) {
+                listOf(ArtCore.Source("custom", 0, listOf(own)))
+            } else {
+                emptyList()
+            }
+            val ownNodes = listOfNotNull(ArtCore.parseLink(own)?.also { it.tier = 0 })
+            ownNodes + (ArtCore.SOURCES + ownSources).map { source ->
                 async(Dispatchers.IO) {
                     val cached = File(cache, "${source.id}.txt")
                     var body: String? = null

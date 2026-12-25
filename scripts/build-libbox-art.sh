@@ -5,9 +5,12 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 UPSTREAM_DIR="${1:?Pass the sing-box-for-android checkout directory}"
 UPSTREAM_REPO="https://github.com/SagerNet/sing-box-for-android.git"
 UPSTREAM_COMMIT="f87c2ebdb7e34754be751bb5e58926db2fed8f8c"
-CORE_DIR="$ROOT/.sing-box-v1.14.4"
-CORE_REPO="https://github.com/SagerNet/sing-box.git"
-CORE_TAG="v1.14.4"
+# sing-box-extended is a third-party fork of sing-box that adds the xhttp transport.
+CORE_DIR="$ROOT/.sing-box-extended"
+CORE_REPO="https://github.com/shtorm-7/sing-box-extended.git"
+CORE_TAG="v1.14.10-extended-2.7.6"
+# A moved tag must not silently change what gets into the APK.
+CORE_COMMIT="e9c1af7515507aaed92385553fc7add38fbe5d2f"
 
 # GitHub network hiccups must not leave the native-engine build stalled for
 # the whole Actions timeout. Bound each operation and retry from a clean clone.
@@ -58,6 +61,11 @@ else
   git_with_retry -C "$CORE_DIR" fetch --depth 1 origin "refs/tags/$CORE_TAG:refs/tags/$CORE_TAG"
   git_with_retry -C "$CORE_DIR" checkout --detach "$CORE_TAG"
 fi
+
+test "$(git -C "$CORE_DIR" rev-parse HEAD)" = "$CORE_COMMIT" || {
+  echo "Core tag $CORE_TAG no longer points at the reviewed commit" >&2
+  exit 1
+}
 
 # The core is built unmodified: server selection lives in the app (ArtCore).
 cd "$CORE_DIR"

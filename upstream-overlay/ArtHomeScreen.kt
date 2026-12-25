@@ -20,6 +20,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -51,6 +52,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import io.nekohasekai.sfa.BuildConfig
 import io.nekohasekai.sfa.artvpn.ArtAutoProfileManager
+import io.nekohasekai.sfa.artvpn.ArtNetworkMode
 import io.nekohasekai.sfa.artvpn.ArtReleaseInfo
 import io.nekohasekai.sfa.artvpn.ArtReleaseUpdater
 import io.nekohasekai.sfa.artvpn.ArtTelemetry
@@ -77,6 +79,11 @@ internal fun ArtHomeScreen(
     var showServers by remember { mutableStateOf(false) }
     var directRussian by remember { mutableStateOf(ArtAutoProfileManager.isDirectRussian(context)) }
 
+    var networkMode by remember { mutableStateOf<String?>(null) }
+    var showCustom by remember { mutableStateOf(false) }
+    var custom by remember { mutableStateOf(ArtAutoProfileManager.customSource(context)) }
+    var customError by remember { mutableStateOf<String?>(null) }
+
     fun refresh(force: Boolean, failed: Set<String> = emptySet()) {
         if (refreshing) return
         refreshing = true
@@ -95,7 +102,10 @@ internal fun ArtHomeScreen(
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_START) refresh(force = false)
+            if (event == Lifecycle.Event.ON_START) {
+                refresh(force = false)
+                scope.launch { networkMode = ArtNetworkMode.describe(context) }
+            }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
@@ -190,6 +200,11 @@ internal fun ArtHomeScreen(
                     color = Color(0xFF858585),
                     fontSize = 13.sp,
                 )
+                networkMode?.let { Text(it, color = Color(0xFF9A9A9A), fontSize = 12.sp, textAlign = TextAlign.Center) }
+                if (connected) {
+                    val alive = tunnel.delays.count { it.value > 0 }
+                    if (alive > 0) Text("Живых серверов: $alive", color = Color(0xFF666666), fontSize = 11.sp)
+                }
                 Spacer(Modifier.height(28.dp))
                 Box(
                     modifier = Modifier
@@ -256,6 +271,9 @@ internal fun ArtHomeScreen(
                             }
                         },
                     )
+                }
+                TextButton(onClick = { customError = null; showCustom = true }) {
+                    Text("Своя подписка или ключ", color = Color(0xFF9A9A9A), fontSize = 13.sp)
                 }
                 prepareError?.let { Text(it, color = Color(0xFFFF8A80), fontSize = 12.sp, textAlign = TextAlign.Center) }
                 if (telemetryAvailable) {
@@ -361,6 +379,36 @@ internal fun ArtHomeScreen(
             },
             confirmButton = { TextButton(onClick = { ArtTunnelKeeper.testAll() }) { Text("Проверить заново") } },
             dismissButton = { TextButton(onClick = { showServers = false }) { Text("Закрыть") } },
+        )
+    }
+
+    if (showCustom) {
+        AlertDialog(
+            onDismissRequest = { showCustom = false },
+            title = { Text("Своя подписка или ключ") },
+            text = {
+                Column {
+                    OutlinedTextField(
+                        value = custom,
+                        onValueChange = { custom = it },
+                        placeholder = { Text("https://… или vless://…") },
+                        maxLines = 4,
+                    )
+                    Text("Пустое поле — убрать.", fontSize = 12.sp)
+                    customError?.let { Text(it, color = Color(0xFFFF8A80), fontSize = 12.sp) }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    runCatching { ArtAutoProfileManager.setCustomSource(context, custom) }
+                        .onSuccess {
+                            showCustom = false
+                            refresh(force = true)
+                        }
+                        .onFailure { customError = it.message }
+                }) { Text("Сохранить") }
+            },
+            dismissButton = { TextButton(onClick = { showCustom = false }) { Text("Отмена") } },
         )
     }
 

@@ -9,7 +9,13 @@ fun main(args: Array<String>) {
     check(good != null && good.label.contains("Германия")) { "reality link with flag: ${good?.label}" }
     check(ArtCore.parseLink("vless://$id@example.com:443?security=reality&pbk=short&sni=a.com") == null) { "bad key accepted" }
     check(ArtCore.parseLink("vless://$id@example.com:443?security=reality&pbk=$key&sid=zz") == null) { "bad short id accepted" }
-    check(ArtCore.parseLink("vless://$id@example.com:443?security=tls&type=xhttp") == null) { "xhttp accepted" }
+    val xhttp = ArtCore.parseLink(
+        "vless://$id@x.example.com:443?security=reality&pbk=$key&sni=a.com&type=xhttp&mode=packet-up&path=%2Fp" +
+            "&extra=%7B%22xPaddingBytes%22%3A%22200-600%22%2C%22xmux%22%3A%7B%22maxConcurrency%22%3A%2216-32%22%7D%7D",
+    )
+    check(xhttp != null && xhttp.outbound.getJSONObject("transport").getString("x_padding_bytes") == "200-600") { "xhttp rejected" }
+    check(ArtCore.parseLink("vless://$id@example.com:443?security=tls&type=xhttp&mode=bad") == null) { "bad xhttp mode accepted" }
+    check(ArtCore.parseLink("vless://$id@example.com:443?security=tls&type=kcp") == null) { "kcp accepted" }
     check(ArtCore.parseLink("vless://nope@example.com:443") == null) { "bad uuid accepted" }
     val same = ArtCore.parseLink("vless://$id@example.com:443?security=reality&pbk=$key&sid=ab&sni=a.com&flow=xtls-rprx-vision&type=tcp&fp=qq#other")
     check(same?.tag == good.tag) { "duplicate not detected" }
@@ -18,7 +24,7 @@ fun main(args: Array<String>) {
         "hysteria2://pass@h.example.com:443?sni=a.com&obfs=salamander&obfs-password=x",
         "vless://$id@[2001:db8::1]:443?security=tls&type=httpupgrade&host=a.com&path=/x",
         "vless://$id@g.example.com:443?security=tls&type=grpc&serviceName=s&alpn=h2",
-    ).map { checkNotNull(ArtCore.parseLink(it)) { it } }
+    ).map { checkNotNull(ArtCore.parseLink(it)) { it } } + xhttp
 
     // Ranking: known-good first, unreachable dropped, whitelist before general, failed last.
     val pool = (1..5).map { ArtCore.parseLink("vless://$id@h$it.example.com:443?security=tls")!!.also { n -> n.tier = if (it < 4) 0 else 1 } }
