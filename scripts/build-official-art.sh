@@ -121,8 +121,23 @@ dest.mkdir(parents=True, exist_ok=True)
 (dest / "ArtAutoProfileWorker.kt").write_bytes((art / "upstream-overlay/ArtAutoProfileWorker.kt").read_bytes())
 (dest / "ArtReleaseUpdater.kt").write_bytes((art / "upstream-overlay/ArtReleaseUpdater.kt").read_bytes())
 (dest / "ArtTelemetry.kt").write_bytes((art / "upstream-overlay/ArtTelemetry.kt").read_bytes())
+(dest / "ArtNetworkMode.kt").write_bytes((art / "upstream-overlay/ArtNetworkMode.kt").read_bytes())
 (dest / "ArtCore.kt").write_bytes((art / "upstream-overlay/ArtCore.kt").read_bytes())
 (dest / "ArtTunnelKeeper.kt").write_bytes((art / "upstream-overlay/ArtTunnelKeeper.kt").read_bytes())
+
+# sing-box-extended adds two methods to the platform interface. Neither is used
+# by ART: no config binds to a named interface and Android is not an app store.
+wrapper = up / "app/src/main/java/io/nekohasekai/sfa/bg/PlatformInterfaceWrapper.kt"
+w = wrapper.read_text()
+marker = "    override fun underNetworkExtension(): Boolean = false\n"
+assert w.count(marker) == 1, "Unexpected PlatformInterfaceWrapper layout"
+wrapper.write_text(w.replace(marker, marker + """
+    override fun underAppStore(): Boolean = false
+
+    override fun bindInterfaceControl(fd: Int, interfaceName: String) {
+        error("android: binding to a named interface is not supported")
+    }
+""", 1))
 
 application = up / "app/src/main/java/io/nekohasekai/sfa/Application.kt"
 a = application.read_text()

@@ -172,16 +172,83 @@ object ArtCore {
                 if (hostHeader != null) value.put("host", JSONArray().put(hostHeader))
                 outbound.put("transport", value)
             }
-            // xhttp, kcp, quic: not implemented by sing-box.
+            "xhttp", "splithttp" -> outbound.put("transport", xhttp(params) ?: return null)
+            // kcp, quic: not supported.
             else -> return null
         }
+
+        // Over HTTP/3 the server listens on UDP only, so a TCP connect proves nothing.
+        val quic = scheme == "hysteria2" || scheme == "hy2" ||
+            (transport == "xhttp" && params["alpn"]?.trim() == "h3")
 
         // The identity ignores the remark, so one server from two lists is one node.
         val identity = listOf(scheme, user, host.lowercase(), port.toString()) +
             params.toSortedMap().filterKeys { it != "fp" && it != "spx" }.map { "${it.key}=${it.value}" }
         val tag = "art-" + sha256(identity.joinToString("\u001f")).take(16)
         outbound.put("tag", tag)
-        return Node(tag, link, host, port, outbound.getString("type") != "hysteria2", outbound, label(remark, host))
+        return Node(tag, link, host, port, !quic, outbound, label(remark, host))
+    }
+
+    /**
+     * The xhttp transport of sing-box-extended. Share links carry Xray's camelCase
+     * settings as JSON in "extra"; returns null for anything that cannot be mapped.
+     */
+    private fun xhttp(params: Map<String, String>): JSONObject? {
+        val mode = params["mode"]?.takeIf { it.isNotBlank() } ?: "auto"
+        if (mode !in setOf("auto", "packet-up", "stream-up", "stream-one")) return null
+        val path = params["path"]?.takeIf { it.isNotBlank() }?.filterNot { it.isISOControl() } ?: "/"
+        val value = JSONObject().put("type", "xhttp").put("mode", mode)
+            .put("path", if (path.startsWith("/")) path else "/$path")
+            // The core refuses a config without padding; this is Xray's default.
+            .put("x_padding_bytes", "100-1000")
+        params["host"]?.takeIf { it.isNotBlank() }?.let { value.put("host", it) }
+
+        val extra = params["extra"]?.takeIf { it.isNotBlank() }?.let { JSONObject(it) } ?: return value
+        // A separate download server is not supported here.
+        if (extra.has("downloadSettings")) return null
+        range(extra.opt("xPaddingBytes"))?.let { value.put("x_padding_bytes", it) }
+        range(extra.opt("scMaxEachPostBytes"))?.let { value.put("sc_max_each_post_bytes", it) }
+        range(extra.opt("scMinPostsIntervalMs"))?.let { value.put("sc_min_posts_interval_ms", it) }
+        if (extra.optBoolean("noGRPCHeader")) value.put("no_grpc_header", true)
+        if (extra.optBoolean("xPaddingObfsMode")) {
+            value.put("x_padding_obfs_mode", true)
+            listOf(
+                "xPaddingKey" to "x_padding_key", "xPaddingHeader" to "x_padding_header",
+                "xPaddingPlacement" to "x_padding_placement", "xPaddingMethod" to "x_padding_method",
+            ).forEach { (from, to) -> extra.optString(from).takeIf { it.isNotBlank() }?.let { value.put(to, it) } }
+        }
+        listOf(
+            "uplinkHTTPMethod" to "uplink_http_method", "sessionPlacement" to "session_placement",
+            "sessionKey" to "session_key", "seqPlacement" to "seq_placement", "seqKey" to "seq_key",
+            "uplinkDataPlacement" to "uplink_data_placement", "uplinkDataKey" to "uplink_data_key",
+        ).forEach { (from, to) -> extra.optString(from).takeIf { it.isNotBlank() }?.let { value.put(to, it) } }
+        extra.optJSONObject("headers")?.let { headers ->
+            val clean = JSONObject()
+            headers.keys().forEach { key ->
+                val name = key.toString()
+                if (!name.equals("host", ignoreCase = true)) clean.put(name, headers.getString(name))
+            }
+            value.put("headers", clean)
+        }
+        extra.optJSONObject("xmux")?.let { xmux ->
+            val mapped = JSONObject()
+            listOf(
+                "maxConcurrency" to "max_concurrency", "maxConnections" to "max_connections",
+                "cMaxReuseTimes" to "c_max_reuse_times", "hMaxRequestTimes" to "h_max_request_times",
+                "hMaxReusableSecs" to "h_max_reusable_secs",
+            ).forEach { (from, to) -> range(xmux.opt(from))?.let { mapped.put(to, it) } }
+            xmux.optLong("hKeepAlivePeriod").takeIf { it != 0L }?.let { mapped.put("h_keep_alive_period", it) }
+            value.put("xmux", mapped)
+        }
+        return value
+    }
+
+    /** "100-1000" or a single number; anything else is ignored so the default applies. */
+    private fun range(value: Any?): String? {
+        val text = value?.toString()?.trim() ?: return null
+        val parts = text.split("-").map { it.toLongOrNull() ?: return null }
+        if (parts.size > 2 || parts.last() <= 0 || parts.first() > parts.last()) return null
+        return text
     }
 
     private fun tls(params: Map<String, String>, host: String, reality: Boolean): JSONObject? {
